@@ -231,6 +231,7 @@ export interface HardwareStats {
     has_default_gateway?: boolean;
     has_dns_servers?: boolean;
     dns_resolution_succeeded?: boolean;
+    https_reachable?: boolean | null;
     wifi_signal_strength: number | null;
     mac_address: string;
     ip_address: string;

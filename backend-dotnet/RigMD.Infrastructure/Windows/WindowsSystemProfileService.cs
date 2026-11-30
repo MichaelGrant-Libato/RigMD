@@ -263,7 +263,7 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
         var applicationQuery =
             $"*[System[((EventID=1000 and Provider[@Name='Application Error']) or (EventID=1001 and Provider[@Name='Windows Error Reporting']) or (EventID=1002 and Provider[@Name='Application Hang']) or (EventID=1026 and Provider[@Name='.NET Runtime'])) and TimeCreated[timediff(@SystemTime) <= {timeDiffMs}]]]";
         var systemQuery =
-            $"*[System[((EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or (EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or (EventID=6008 and Provider[@Name='EventLog']) or (EventID=4101 and Provider[@Name='Display']) or ((EventID=18 or EventID=19 or EventID=20) and Provider[@Name='Microsoft-Windows-WHEA-Logger'])) and TimeCreated[timediff(@SystemTime) <= {timeDiffMs}]]]";
+            $"*[System[({BugcheckEventSelector}) and TimeCreated[timediff(@SystemTime) <= {timeDiffMs}]]]";
 
         var warnings = new List<string>();
 
@@ -373,14 +373,8 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
             var timeCreatedText = sys?.Element(ns + "TimeCreated")?.Attribute("SystemTime")?.Value ?? string.Empty;
             var eventDataElements = ev.Element(ns + "EventData")?.Elements(ns + "Data").ToList() ?? [];
 
-            // Exclude intentional forced power-button holds (Event 41 with BugcheckCode=0 and PowerButtonTimestamp>0).
-            if (eventId == 41 && providerName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
-            {
-                var bugcheckCode = ReadEventDataUInt64(eventDataElements, "BugcheckCode");
-                var powerButtonTs = ReadEventDataUInt64(eventDataElements, "PowerButtonTimestamp");
-                if (bugcheckCode == 0 && powerButtonTs is > 0)
-                    continue;
-            }
+            if (IsCleanPowerButtonEvent41(providerName, eventId, eventDataElements))
+                continue;
 
             var message = renderingInfo?.Element(ns + "Message")?.Value;
 
@@ -396,21 +390,7 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
                     message = string.Join(" | ", dataItems);
             }
 
-            if (eventId == 41 && providerName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
-            {
-                var bugcheckCode = ReadEventDataUInt64(eventDataElements, "BugcheckCode");
-                message = bugcheckCode is > 0
-                    ? $"Kernel-Power (Event 41, BugCheck 0x{bugcheckCode.Value:X}): {message ?? "System rebooted without a clean shutdown."}"
-                    : $"Unexpected power loss without bugcheck code (Event 41): {message ?? "Power interrupted."}";
-            }
-            else if (eventId == 4101 && string.Equals(providerName, "Display", StringComparison.OrdinalIgnoreCase))
-            {
-                message = $"Display driver timeout and recovery (TDR Event 4101): {message ?? "Display driver stopped responding and successfully recovered."}";
-            }
-            else if (eventId is 18 or 19 or 20 && providerName.Contains("WHEA-Logger", StringComparison.OrdinalIgnoreCase))
-            {
-                message = $"Hardware error reported (WHEA Event {eventId}): {message ?? "Processor or hardware bus error logged."}";
-            }
+            message = FormatSystemStabilityEventMessage(providerName, eventId, eventDataElements, message);
 
             if (!string.IsNullOrWhiteSpace(message) && message.Length > 320)
                 message = message[..320] + "...";
@@ -477,6 +457,57 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
                string.Equals(provider, "Display", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("bugcheck", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("unexpected shutdown", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal const string BugcheckEventSelector =
+        "(EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or " +
+        "(EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or " +
+        "(EventID=6008 and Provider[@Name='EventLog']) or " +
+        "(EventID=4101 and Provider[@Name='Display']) or " +
+        "((EventID=18 or EventID=19 or EventID=20) and Provider[@Name='Microsoft-Windows-WHEA-Logger'])";
+
+    internal static bool IsBugcheckOrHardwareStabilityProviderEvent(string provider, string eventId)
+    {
+        bool Is(string name) => string.Equals(provider, name, StringComparison.OrdinalIgnoreCase);
+        return (eventId == "41" && Is("Microsoft-Windows-Kernel-Power")) ||
+            (eventId == "1001" && (Is("Microsoft-Windows-WER-SystemErrorReporting") || Is("BugCheck"))) ||
+            (eventId == "6008" && Is("EventLog")) ||
+            (eventId == "4101" && Is("Display")) ||
+            ((eventId == "18" || eventId == "19" || eventId == "20") && Is("Microsoft-Windows-WHEA-Logger"));
+    }
+
+    internal static bool IsCleanPowerButtonEvent41(
+        string providerName,
+        int eventId,
+        IReadOnlyList<XElement> eventDataElements)
+    {
+        // Exclude intentional forced power-button holds (Event 41 with BugcheckCode=0 and PowerButtonTimestamp>0).
+        if (eventId != 41 || !providerName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var bugcheckCode = ReadEventDataUInt64(eventDataElements, "BugcheckCode");
+        var powerButtonTs = ReadEventDataUInt64(eventDataElements, "PowerButtonTimestamp");
+        return bugcheckCode == 0 && powerButtonTs is > 0;
+    }
+
+    internal static string? FormatSystemStabilityEventMessage(
+        string providerName,
+        int eventId,
+        IReadOnlyList<XElement> eventDataElements,
+        string? message)
+    {
+        if (eventId == 41 && providerName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
+        {
+            var bugcheckCode = ReadEventDataUInt64(eventDataElements, "BugcheckCode");
+            return bugcheckCode is > 0
+                ? $"Kernel-Power (Event 41, BugCheck 0x{bugcheckCode.Value:X}): {message ?? "System rebooted without a clean shutdown."}"
+                : $"Unexpected power loss without bugcheck code (Event 41): {message ?? "Power interrupted."}";
+        }
+        if (eventId == 4101 && string.Equals(providerName, "Display", StringComparison.OrdinalIgnoreCase))
+            return $"Display driver timeout and recovery (TDR Event 4101): {message ?? "Display driver stopped responding and successfully recovered."}";
+        if (eventId is 18 or 19 or 20 && providerName.Contains("WHEA-Logger", StringComparison.OrdinalIgnoreCase))
+            return $"Hardware error reported (WHEA Event {eventId}): {message ?? "Processor or hardware bus error logged."}";
+        return message;
     }
 
     private static void TryKill(Process process)

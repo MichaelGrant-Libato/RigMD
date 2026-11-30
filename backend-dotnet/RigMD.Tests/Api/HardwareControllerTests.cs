@@ -100,6 +100,37 @@ public class HardwareControllerTests
         Assert.Equal(@"Intel PCI hardware (PCI\VEN_8086&DEV_A840)", first.GetProperty("hardware_hint").GetString());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void LiveHardware_IncludesHttpsReachableFieldInNetworkPayload(bool? httpsReachable)
+    {
+        var profile = new HardwareProfileDto
+        {
+            Network = new()
+            {
+                QuerySucceeded = true,
+                HasActiveAdapter = true,
+                DnsResolutionSucceeded = true,
+                HttpsReachable = httpsReachable
+            }
+        };
+
+        var result = Assert.IsType<OkObjectResult>(new HardwareController(new StubProfileService(profile)).GetLiveHardware());
+        var network = JsonSerializer.SerializeToElement(result.Value).GetProperty("network");
+        var prop = network.GetProperty("https_reachable");
+
+        if (httpsReachable.HasValue)
+        {
+            Assert.Equal(httpsReachable.Value, prop.GetBoolean());
+        }
+        else
+        {
+            Assert.Equal(JsonValueKind.Null, prop.ValueKind);
+        }
+    }
+
     private sealed class StubProfileService(HardwareProfileDto profile) : IWindowsSystemProfileService
     {
         public HardwareProfileDto GetLiveSystemProfile() => profile;

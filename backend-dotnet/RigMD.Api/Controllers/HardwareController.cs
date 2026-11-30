@@ -136,6 +136,7 @@ public class HardwareController : ControllerBase
                     has_default_gateway = profile.Network.HasDefaultGateway,
                     has_dns_servers = profile.Network.HasDnsServers,
                     dns_resolution_succeeded = profile.Network.DnsResolutionSucceeded,
+                    https_reachable = profile.Network.HttpsReachable,
                     is_wifi = profile.Network.IsWifi,
                     wifi_signal_strength = profile.Network.WifiSignalStrength,
                     mac_address = profile.Network.MacAddress,

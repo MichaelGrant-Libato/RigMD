@@ -2,7 +2,7 @@ using RigMD.Application.Models;
 
 namespace RigMD.Application.Services;
 
-internal static class DeviceErrorAttribution
+public static class DeviceErrorAttribution
 {
     public static string MetricId(DeviceErrorDto error)
     {

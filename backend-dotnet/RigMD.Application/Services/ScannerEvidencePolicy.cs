@@ -1,3 +1,4 @@
+using System.Globalization;
 using RigMD.Application.Models;
 using RigMD.Application.Services.Autonomy;
 
@@ -103,7 +104,9 @@ internal static class ScannerEvidencePolicy
                 "Elevated CPU Utilization" => "Review active processes in Task Manager and recheck over time. High activity can be normal for the workload; it does not establish processor damage.",
                 "Thermal condition" => "Review the device maker's temperature limits, vents and cooling guidance. RigMD cannot repair a physical cooling fault; seek a hardware inspection if overheating symptoms persist.",
                 "Device status warning" => "Review each affected device and its exact Device Manager code. Follow the code-specific Windows or device-maker guidance; this does not by itself identify a driver conflict.",
-                "Elevated Storage Utilization" => "Review free space on the affected volumes and preview optional cleanup. Capacity use is not disk activity, a boot-time measurement or proof of drive failure.",
+                "Elevated Storage Utilization" => IsCriticalStorage(input, warnings)
+                    ? "Free space is critically low (90%+ used). Review free space on the affected volume immediately, preview optional cleanup, or remove large unused files. Capacity use is not disk activity, a boot-time measurement or proof of drive failure."
+                    : "Review free space on the affected volumes and preview optional cleanup. Capacity use is not disk activity, a boot-time measurement or proof of drive failure.",
                 "Network issue" => "Review adapter, address, route and address-lookup results separately. Check the affected service too; a failed ICMP probe alone does not confirm an internet outage.",
                 "Low battery charge" => "Connect a suitable power supply if needed. To investigate wear or rapid drain, review a Windows battery report and measurements over time; charge alone cannot establish either.",
                 "Application crash history requires review" or "System crash or stop error requires review" => "Review matching records, times, affected apps and stop codes in Reliability Monitor. A historical record is not a confirmed cause or an ongoing fault; an unchanged old event cannot verify a repair.",
@@ -143,5 +146,20 @@ internal static class ScannerEvidencePolicy
         if (HasAnyDeviceError()) return "Device status warning";
         if (Has("battery_charge")) return "Low battery charge";
         return original == "No Active Issue Detected" ? "Measured warning requires review" : original;
+    }
+
+    private static bool IsCriticalStorage(AutomaticDiagnosisInput input, IReadOnlyCollection<AutomaticDiagnosisProof> warnings)
+    {
+        if (StorageVolumePolicy.Evaluate(input.Hardware).EffectiveUsagePercent >= StorageVolumePolicy.CriticalUsagePercent)
+            return true;
+
+        return warnings.Any(p =>
+            p.MetricId.StartsWith("storage_usage", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(
+                p.Value.Split('%', StringSplitOptions.TrimEntries)[0],
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var pct) &&
+            pct >= StorageVolumePolicy.CriticalUsagePercent);
     }
 }

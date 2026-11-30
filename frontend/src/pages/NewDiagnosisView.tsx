@@ -643,14 +643,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
     );
 
   const [
-    commandId,
-    setCommandId,
-  ] =
-    useState<string | null>(
-      null,
-    );
-
-  const [
     snapshot,
     setSnapshot,
   ] =
@@ -982,7 +974,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
       [],
     );
     setError(null);
-    setCommandId(null);
 
     setDiagnosisStage(
       'idle',
@@ -1100,7 +1091,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
         'requesting',
       );
 
-      setCommandId(null);
       setSnapshot(null);
       setReport(null);
       setRemediationActions(
@@ -1512,7 +1502,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
         'idle',
       );
 
-      setCommandId(null);
       setSnapshot(null);
       setReport(null);
 
@@ -2137,12 +2126,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
                           <p className="mt-1 text-xs leading-relaxed text-slate-400">
                             These readings were used for the result below.
                           </p>
-
-                        {commandId && (
-                          <p className="mt-2 break-all font-mono text-xs text-slate-600">
-                            Scan reference: {commandId}
-                          </p>
-                        )}
                       </div>
                     </div>
                   </div>
@@ -2302,7 +2285,7 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
                             size={14}
                             className="text-cyan-400"
                           />
-                          Windows Tool: {getVerificationTarget()}
+                          Suggested Windows tool: {getVerificationTarget()}
                         </p>
 
                         <p className="mt-1 text-xs leading-relaxed text-slate-400">

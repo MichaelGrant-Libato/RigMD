@@ -81,7 +81,8 @@ public class StorageAndNetworkAccuracyTests
         });
 
         Assert.Equal("Elevated Storage Utilization", result.DiagnosedCategory);
-        Assert.Contains(result.Proof, p => p.MetricId == "storage_usage" && p.Status == "high");
+        Assert.Contains("critically low (90%+ used)", result.RecommendedNextStep, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(result.Proof, p => p.MetricId == "storage_usage" && p.Status == "high" && p.Meaning.Contains("Critically low free space", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(result.Proof, p => p.Label == "PCI Device" && p.Status == "high");
     }
 

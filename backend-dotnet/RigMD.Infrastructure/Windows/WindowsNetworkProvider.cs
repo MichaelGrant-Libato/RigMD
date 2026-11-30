@@ -3,6 +3,8 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
 
@@ -180,7 +182,7 @@ public class WindowsNetworkProvider :
                         result.PacketLossPercent = ((double)(pingCount - successfulPings) / pingCount) * 100;
                         if (successfulPings == 0 && result.DnsResolutionSucceeded)
                         {
-                            result.HttpsReachable = ProbeHttpsPort443(addresses);
+                            result.HttpsReachable = Task.Run(() => ProbeHttpsPort443Async(addresses)).GetAwaiter().GetResult();
                         }
                     }
                     catch
@@ -260,16 +262,24 @@ public class WindowsNetworkProvider :
         }
     }
 
-    private static bool ProbeHttpsPort443(IPAddress[] addresses)
+    internal static async Task<bool> ProbeHttpsPort443Async(
+        IPAddress[] addresses,
+        CancellationToken cancellationToken = default)
     {
         foreach (var address in addresses.Take(2))
         {
             try
             {
                 using var tcp = new TcpClient(address.AddressFamily);
-                var connectTask = tcp.ConnectAsync(address, 443);
-                if (connectTask.Wait(TimeSpan.FromSeconds(2)) && tcp.Connected)
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
+                await tcp.ConnectAsync(address, 443, timeoutCts.Token).ConfigureAwait(false);
+                if (tcp.Connected)
                     return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch
             {

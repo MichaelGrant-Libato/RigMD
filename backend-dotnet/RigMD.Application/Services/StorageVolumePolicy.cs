@@ -2,7 +2,7 @@ using RigMD.Application.Models;
 
 namespace RigMD.Application.Services;
 
-internal sealed record StorageEvaluationResult(
+public sealed record StorageEvaluationResult(
     DiskVolumeDto? PrimaryVolume,
     DiskVolumeDto? TriggerVolume,
     double EffectiveUsagePercent,
@@ -10,27 +10,37 @@ internal sealed record StorageEvaluationResult(
     bool IsElevated);
 
 /// <summary>
-/// Shared storage evaluation policy used across AutomaticDiagnosisService and ResolutionService
-/// so initial checks and follow-up rechecks prioritize the Windows system volume and avoid
-/// false alarms from large secondary data drives with ample free space.
+/// Shared storage evaluation policy used across AutomaticDiagnosisService, ResolutionService,
+/// and diagnostic tools so checks prioritize the Windows system volume and avoid false alarms
+/// from large secondary data drives with ample free space.
 /// </summary>
-internal static class StorageVolumePolicy
+public static class StorageVolumePolicy
 {
     public const double ElevatedUsagePercent = 80;
     public const double CriticalUsagePercent = 90;
     public const double SecondaryLowFreeSpaceGb = 25;
 
     public static DiskVolumeDto? GetPrimaryVolume(HardwareProfileDto hardware) =>
-        hardware.AllDisks?.FirstOrDefault(IsSystemDrive)
-        ?? hardware.AllDisks?.FirstOrDefault();
+        GetPrimaryVolume(hardware.AllDisks);
 
-    public static StorageEvaluationResult Evaluate(HardwareProfileDto hardware)
+    public static DiskVolumeDto? GetPrimaryVolume(IEnumerable<DiskVolumeDto>? allDisks)
     {
-        var disks = hardware.AllDisks ?? [];
-        var primary = GetPrimaryVolume(hardware);
+        var disks = allDisks as IReadOnlyList<DiskVolumeDto> ?? allDisks?.ToList() ?? [];
+        return disks.FirstOrDefault(IsSystemDrive) ?? disks.FirstOrDefault();
+    }
+
+    public static StorageEvaluationResult Evaluate(HardwareProfileDto hardware) =>
+        Evaluate(hardware.AllDisks, hardware.StorageDrives);
+
+    public static StorageEvaluationResult Evaluate(
+        IEnumerable<DiskVolumeDto>? allDisks,
+        IEnumerable<StorageDriveDto>? storageDrives = null)
+    {
+        var disks = allDisks as IReadOnlyList<DiskVolumeDto> ?? allDisks?.ToList() ?? [];
+        var primary = GetPrimaryVolume(disks);
         if (primary == null)
         {
-            var fallbackUsage = hardware.StorageDrives?.FirstOrDefault()?.UsagePercent ?? 0;
+            var fallbackUsage = storageDrives?.FirstOrDefault()?.UsagePercent ?? 0;
             return new StorageEvaluationResult(
                 null,
                 null,

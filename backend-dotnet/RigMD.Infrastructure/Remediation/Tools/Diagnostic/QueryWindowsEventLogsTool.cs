@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Xml.Linq;
 using RigMD.Application.Contracts.Autonomy;
 using RigMD.Application.Models;
+using RigMD.Infrastructure.Windows;
 
 namespace RigMD.Infrastructure.Remediation.Tools.Diagnostic;
 
@@ -76,7 +77,7 @@ public class QueryWindowsEventLogsTool : IRigMdAgentTool
                 ["eventFocus"] = new()
                 {
                     Type = "string",
-                    Description = "Optional event filter focus: 'General' (default), 'ApplicationCrash' (Application Error / Windows Error Reporting / .NET Runtime faults), 'Boot' (Event 100 / boot performance), or 'BugCheck' (Kernel-Power 41 / BugCheck 1001 / unexpected shutdown 6008).",
+                    Description = "Optional event filter focus: 'General' (default), 'ApplicationCrash' (Application Error / Windows Error Reporting / .NET Runtime faults), 'Boot' (Event 100 / boot performance), or 'BugCheck' (Kernel-Power 41 / BugCheck 1001 / unexpected shutdown 6008 / Display TDR 4101 / WHEA hardware errors 18-20).",
                     EnumValues = new List<string> { "General", "ApplicationCrash", "Boot", "BugCheck" }
                 }
             },
@@ -144,7 +145,7 @@ public class QueryWindowsEventLogsTool : IRigMdAgentTool
         // Match the selected record family, not every error in the same channel.
         var focusFilter = normalizedFocus.ToLowerInvariant() switch
         {
-            "bugcheck" => "((EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or (EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or (EventID=6008 and Provider[@Name='EventLog']))",
+            "bugcheck" => $"({WindowsSystemProfileService.BugcheckEventSelector})",
             "applicationcrash" => "((EventID=1000 and Provider[@Name='Application Error']) or (EventID=1001 and Provider[@Name='Windows Error Reporting']) or (EventID=1002 and Provider[@Name='Application Hang']) or (EventID=1026 and Provider[@Name='.NET Runtime']))",
             "boot" => "(EventID=100 or EventID=6005 or EventID=6006 or EventID=7000 or EventID=7001 or Level=1 or Level=2 or Level=3)",
             _ => "(Level=1 or Level=2 or Level=3)"
@@ -189,6 +190,10 @@ public class QueryWindowsEventLogsTool : IRigMdAgentTool
                         var providerName = sys?.Element(ns + "Provider")?.Attribute("Name")?.Value ?? "Unknown";
                         var eventId = sys?.Element(ns + "EventID")?.Value ?? "0";
                         if (!MatchesFocus(normalizedFocus, providerName, eventId)) continue;
+                        var eventIdNum = int.TryParse(eventId, out var parsedId) ? parsedId : 0;
+                        var eventDataElements = ev.Element(ns + "EventData")?.Elements(ns + "Data").ToList() ?? [];
+                        if (WindowsSystemProfileService.IsCleanPowerButtonEvent41(providerName, eventIdNum, eventDataElements))
+                            continue;
                         var levelCode = sys?.Element(ns + "Level")?.Value ?? "0";
                         var timeCreated = sys?.Element(ns + "TimeCreated")?.Attribute("SystemTime")?.Value ?? "";
                         if (since.HasValue)
@@ -209,18 +214,23 @@ public class QueryWindowsEventLogsTool : IRigMdAgentTool
 
                         if (string.IsNullOrWhiteSpace(message))
                         {
-                            var dataItems = ev.Element(ns + "EventData")?
-                                .Elements(ns + "Data")
+                            var dataItems = eventDataElements
                                 .Select(d => d.Value)
                                 .Where(v => !string.IsNullOrWhiteSpace(v))
                                 .Take(4)
                                 .ToList();
 
-                            if (dataItems != null && dataItems.Count > 0)
+                            if (dataItems.Count > 0)
                             {
                                 message = string.Join(" | ", dataItems);
                             }
                         }
+
+                        message = WindowsSystemProfileService.FormatSystemStabilityEventMessage(
+                            providerName,
+                            eventIdNum,
+                            eventDataElements,
+                            message);
 
                         if (!string.IsNullOrWhiteSpace(message) && message.Length > 320)
                         {
@@ -300,9 +310,7 @@ public class QueryWindowsEventLogsTool : IRigMdAgentTool
             "applicationcrash" => (eventId == "1000" && Is("Application Error")) ||
                 (eventId == "1001" && Is("Windows Error Reporting")) ||
                 (eventId == "1002" && Is("Application Hang")) || (eventId == "1026" && Is(".NET Runtime")),
-            "bugcheck" => (eventId == "41" && Is("Microsoft-Windows-Kernel-Power")) ||
-                (eventId == "1001" && (Is("Microsoft-Windows-WER-SystemErrorReporting") || Is("BugCheck"))) ||
-                (eventId == "6008" && Is("EventLog")),
+            "bugcheck" => WindowsSystemProfileService.IsBugcheckOrHardwareStabilityProviderEvent(provider, eventId),
             _ => true
         };
     }

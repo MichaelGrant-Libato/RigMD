@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using RigMD.Application.Contracts.Autonomy;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
+using RigMD.Application.Services;
 
 namespace RigMD.Infrastructure.Remediation.Tools.Diagnostic;
 
@@ -78,6 +79,14 @@ public class InspectFullDeviceProfileTool : IRigMdAgentTool
             })
             .ToList();
 
+        var errorsAvailable = profile.DeviceErrorsAvailable == true;
+        var actionableErrors = errorsAvailable
+            ? DeviceErrorAttribution.Select(profile.DeviceErrors)
+            : new List<DeviceErrorDto>();
+        var ignoredErrorCount = errorsAvailable
+            ? Math.Max(0, (profile.DeviceErrors?.Count ?? 0) - actionableErrors.Count)
+            : 0;
+
         var payload = new
         {
             capturedAtUtc = DateTimeOffset.UtcNow,
@@ -123,8 +132,23 @@ public class InspectFullDeviceProfileTool : IRigMdAgentTool
             storageDrives = driveSummaries,
             battery = profile.Battery,
             connectedDisplays = profile.ConnectedDisplays,
-            deviceErrorsCount = profile.DeviceErrorsAvailable == true ? (int?)(profile.DeviceErrors?.Count ?? 0) : null,
-            deviceErrors = profile.DeviceErrors?.Take(5).ToList()
+            deviceErrorsCount = errorsAvailable ? actionableErrors.Count : (int?)null,
+            ignoredDisabledOrDisconnectedCount = errorsAvailable ? ignoredErrorCount : (int?)null,
+            deviceErrors = errorsAvailable
+                ? actionableErrors.Take(5).Select(e => new
+                {
+                    name = e.Name,
+                    deviceId = e.DeviceId,
+                    pnpClass = e.PnpClass,
+                    errorCode = e.ErrorCode,
+                    errorCategory = DeviceErrorClassifier.ClassifyCategory(e.ErrorCode),
+                    errorMeaning = DeviceErrorClassifier.GetErrorMeaning(e.ErrorCode),
+                    hardwareHint = DeviceErrorClassifier.ExtractHardwareHint(e.DeviceId),
+                    description = string.IsNullOrWhiteSpace(e.Description)
+                        ? DeviceErrorClassifier.Describe(e)
+                        : e.Description
+                }).ToList()
+                : null
         };
 
         var summary =
@@ -133,7 +157,7 @@ public class InspectFullDeviceProfileTool : IRigMdAgentTool
             $"RAM: {(profile.Ram.UsageAvailable == false ? "unavailable" : $"{profile.Ram.UsedGb:F1}/{profile.Ram.TotalGb:F1} GB ({profile.Ram.UsagePercent:F1}%)")} | " +
             $"GPU: {profile.Gpu.Name} | " +
             $"Drives: {driveSummaries.Count} ({profile.PrimaryStorageType}) | " +
-            $"Device Manager Errors: {(profile.DeviceErrorsAvailable == true ? (profile.DeviceErrors?.Count ?? 0).ToString() : "unavailable")}. These are reported readings, not functional health certification.";
+            $"Device Manager Errors: {(errorsAvailable ? $"{actionableErrors.Count}{(ignoredErrorCount > 0 ? $" ({ignoredErrorCount} disabled/disconnected ignored)" : string.Empty)}" : "unavailable")}. These are reported readings, not functional health certification.";
 
         return Task.FromResult(new AgentToolExecutionResult
         {

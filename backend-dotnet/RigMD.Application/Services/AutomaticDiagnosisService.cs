@@ -1085,12 +1085,15 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             var volumeContext = !string.IsNullOrWhiteSpace(volumeLabel) && storageEval.FreeGb.HasValue
                 ? $"Volume {volumeLabel} ({storageEval.FreeGb:0.#} GB free of {storageEval.TriggerVolume!.TotalGb:0.#} GB). "
                 : string.Empty;
+            var spaceAdvice = storageEval.EffectiveUsagePercent >= StorageVolumePolicy.CriticalUsagePercent
+                ? "Critically low free space can slow Windows updates, paging, and temporary files. "
+                : string.Empty;
             proof.Add(new AutomaticDiagnosisProof
             {
                 MetricId = "storage_usage", Label = "Storage space",
                 Value = hasUsage ? $"{storageEval.EffectiveUsagePercent:0.#}% used" : "Unavailable",
                 Status = !hasUsage ? "unknown" : storageEval.IsElevated ? "high" : "normal",
-                Meaning = $"{volumeContext}Space used by Windows and saved files. This does not measure drive health."
+                Meaning = $"{volumeContext}{spaceAdvice}Space used by Windows and saved files. This does not measure drive health."
             });
             proof.Add(new AutomaticDiagnosisProof
             {
