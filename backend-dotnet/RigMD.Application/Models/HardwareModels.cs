@@ -224,6 +224,9 @@ public class DeviceErrorDto
     public string PnpClass { get; set; } = string.Empty;
     public string ClassGuid { get; set; } = string.Empty;
     public uint ErrorCode { get; set; }
+    public string ErrorCategory { get; set; } = string.Empty;
+    public string ErrorMeaning { get; set; } = string.Empty;
+    public string HardwareHint { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
 }
 

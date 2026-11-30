@@ -32,7 +32,7 @@ internal static class DeviceErrorAttribution
         bool graphicsOnly = false,
         bool includeMonitors = false) =>
         (errors ?? Enumerable.Empty<DeviceErrorDto>())
-            .Where(error => error.ErrorCode != 0 && (!graphicsOnly ||
+            .Where(error => DeviceErrorClassifier.IsActionableWarning(error.ErrorCode) && (!graphicsOnly ||
                 MatchesClass(error, DisplayClass, "Display") ||
                 (includeMonitors && MatchesClass(error, MonitorClass, "Monitor"))))
             .ToList();

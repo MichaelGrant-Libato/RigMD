@@ -245,7 +245,11 @@ export interface HardwareStats {
   device_errors?: Array<{
     name: string;
     device_id: string;
+    pnp_class?: string;
     error_code: number;
+    error_category?: 'driver_missing' | 'disabled' | 'disconnected' | 'fault' | 'ok' | string;
+    error_meaning?: string;
+    hardware_hint?: string;
     description: string;
   }>;
   os_version: string;

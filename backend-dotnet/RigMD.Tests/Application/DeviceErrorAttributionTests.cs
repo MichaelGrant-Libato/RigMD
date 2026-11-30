@@ -115,6 +115,48 @@ public class DeviceErrorAttributionTests
         Assert.Equal("resolved", new ResolutionService().CheckResolution("Driver conflict", hardware, componentIds: "[\"gpu\"]").resolution_status);
     }
 
+    [Theory]
+    [InlineData(22u)]
+    [InlineData(45u)]
+    public void DisabledOrDisconnectedDevices_DoNotTriggerDriverFaults(uint nonFaultCode)
+    {
+        var hardware = Hardware(new DeviceErrorDto
+        {
+            Name = "Disabled Bluetooth Radio",
+            DeviceId = @"USB\VID_8087&PID_0033\0000",
+            PnpClass = "Bluetooth",
+            ErrorCode = nonFaultCode
+        });
+
+        Assert.Equal("No Active Issue Detected", Diagnose(hardware, "drivers").DiagnosedCategory);
+        Assert.Equal("resolved", new ResolutionService().CheckResolution("Driver conflict", hardware, componentIds: "[\"drivers\"]").resolution_status);
+    }
+
+    [Fact]
+    public void MissingDriverCode28_ProducesClearMissingDriverGuidanceAndVendorHint()
+    {
+        var pciError = new DeviceErrorDto
+        {
+            Name = "PCI Device",
+            DeviceId = @"PCI\VEN_8086&DEV_A840&SUBSYS_231417AA&REV_10\3&11583659&0&A0",
+            PnpClass = "",
+            ErrorCode = 28
+        };
+        var hardware = Hardware(pciError);
+
+        var diagnosis = new AutomaticDiagnosisService().Diagnose(new AutomaticDiagnosisInput
+        {
+            Mode = "full",
+            Hardware = hardware
+        });
+
+        Assert.Equal("Device status warning", diagnosis.DiagnosedCategory);
+        var errorProof = Assert.Single(diagnosis.Proof, p => p.MetricId.StartsWith("device_error_"));
+        Assert.Contains("does not have a driver installed", errorProof.Meaning, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(@"Intel PCI hardware (PCI\VEN_8086&DEV_A840)", errorProof.Meaning);
+        Assert.Equal("driver_missing", DeviceErrorClassifier.ClassifyCategory(28));
+    }
+
     private static AutomaticDiagnosisResult Diagnose(HardwareProfileDto hardware, params string[] components) =>
         new AutomaticDiagnosisService().Diagnose(new AutomaticDiagnosisInput { Mode = "component", ComponentIds = components, Hardware = hardware });
 

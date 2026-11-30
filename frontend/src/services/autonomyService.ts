@@ -212,7 +212,10 @@ export async function stopRemediationStream() {
   }
 }
 
-async function openWindowsReview(target: 'storage settings' | 'reliability monitor' | 'installed apps', fallbackMessage: string) {
+async function openWindowsReview(
+  target: 'storage settings' | 'reliability monitor' | 'installed apps' | 'device manager',
+  fallbackMessage: string,
+) {
   try {
     const { data } = await apiPost<{ success: boolean; summary?: string }>(
       '/api/remediation/open-target', { target }, { timeout: 15000 },
@@ -231,6 +234,10 @@ export async function openStorageSettings() {
 
 export async function openReliabilityMonitor() {
   return openWindowsReview('reliability monitor', 'Could not open Windows Reliability Monitor.');
+}
+
+export async function openDeviceManager() {
+  return openWindowsReview('device manager', 'Could not open Windows Device Manager.');
 }
 
 export async function openInstalledApps() {

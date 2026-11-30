@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Xml.Linq;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
+using RigMD.Application.Services;
 
 namespace RigMD.Infrastructure.Windows;
 
@@ -221,15 +222,22 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
                 var errorCode = obj["ConfigManagerErrorCode"] != null ? Convert.ToUInt32(obj["ConfigManagerErrorCode"]) : 0;
                 var status = obj["Status"]?.ToString() ?? "";
 
-                errors.Add(new DeviceErrorDto
+                var error = new DeviceErrorDto
                 {
                     Name = name,
                     DeviceId = deviceId,
                     PnpClass = obj["PNPClass"]?.ToString() ?? string.Empty,
                     ClassGuid = obj["ClassGuid"]?.ToString() ?? string.Empty,
                     ErrorCode = errorCode,
-                    Description = $"Device reported error code {errorCode}. Status: {status}"
-                });
+                    ErrorCategory = DeviceErrorClassifier.ClassifyCategory(errorCode),
+                    ErrorMeaning = DeviceErrorClassifier.GetErrorMeaning(errorCode),
+                    HardwareHint = DeviceErrorClassifier.ExtractHardwareHint(deviceId)
+                };
+                error.Description = DeviceErrorClassifier.Describe(error);
+                if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "Error", StringComparison.OrdinalIgnoreCase))
+                    error.Description += $" Status: {status}.";
+
+                errors.Add(error);
             }
             available = true;
         }

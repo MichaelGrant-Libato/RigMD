@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 
 import TopHeader from '../components/TopHeader';
+import { classifyDeviceErrors } from '../lib/deviceErrors';
 import { formatTemperature, selectedCpuTemperature, gpuTemperatureReading } from '../lib/temperatureTelemetry';
 import { formatMeasurement, latestDeviceSample, type DeviceFeed } from '../lib/deviceTelemetry';
 import { REVIEW_THRESHOLDS } from '../lib/reviewThresholds';
@@ -24,6 +25,7 @@ import { storageReviewStatus } from '../lib/storageTelemetry';
 import { desktopDisplayCount } from '../lib/hardwareInventory';
 import { buttonTap, cardFadeUp, cardTransition, pageFade, pageTransition } from '../lib/motion';
 import type { HardwareStats } from '../types/rigmd';
+import { openDeviceManager } from '../services/autonomyService';
 import { saveHardwareProfile } from '../services/profileService';
 import DeviceDetailModal, { HardwareType } from '../components/DeviceDetailModal';
 
@@ -173,6 +175,27 @@ export default function SystemProfileView({
 
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isOpeningDeviceManager, setIsOpeningDeviceManager] = useState(false);
+  const [deviceManagerMessage, setDeviceManagerMessage] = useState<string | null>(null);
+  const classifiedDeviceErrors = classifyDeviceErrors(stats?.device_errors);
+  const deviceNoticeGroups = [
+    {
+      key: 'faults',
+      title: 'Device Status Warnings Reported',
+      subtitle: 'Windows Device Manager reported active errors for these devices.',
+      containerClass: 'border-red-500/25 bg-red-500/10 text-red-200',
+      buttonClass: 'border-red-400/30 bg-red-500/15 text-red-100 hover:bg-red-500/25',
+      items: classifiedDeviceErrors.faults,
+    },
+    {
+      key: 'driver_missing',
+      title: 'Missing Device Drivers Detected',
+      subtitle: 'Windows does not have a driver installed for these devices yet. This does not mean physical hardware failure — check Windows Update (Optional updates) or your PC maker\'s drivers.',
+      containerClass: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+      buttonClass: 'border-amber-400/30 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25',
+      items: classifiedDeviceErrors.missingDrivers,
+    },
+  ].filter(group => group.items.length > 0);
   
   const [selectedHardwareType, setSelectedHardwareType] = useState<HardwareType | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -181,6 +204,18 @@ export default function SystemProfileView({
   const handleCardClick = (type: HardwareType) => {
     setSelectedHardwareType(type);
     setIsModalOpen(true);
+  };
+
+  const handleOpenDeviceManager = async () => {
+    setIsOpeningDeviceManager(true);
+    setDeviceManagerMessage(null);
+    try {
+      await openDeviceManager();
+    } catch (err) {
+      setDeviceManagerMessage(err instanceof Error ? err.message : 'Could not open Windows Device Manager.');
+    } finally {
+      setIsOpeningDeviceManager(false);
+    }
   };
 
   const handleSaveProfile = async () => {
@@ -276,16 +311,38 @@ export default function SystemProfileView({
             </div>
           )}
 
-          {stats?.device_errors && stats.device_errors.length > 0 && (
-            <div className="rounded-lg border border-red-500/25 bg-red-500/10 p-4 text-sm font-medium text-red-300">
-              <h4 className="mb-1 font-bold">Warning: Hardware Errors Detected</h4>
-              <ul className="list-disc pl-5">
-                {stats.device_errors.map(err => (
-                  <li key={err.device_id}>{err.name} (Code {err.error_code})</li>
+          {deviceNoticeGroups.map(group => (
+            <div key={group.key} className={`rounded-lg border p-4 text-sm ${group.containerClass}`}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <h4 className="font-bold">{group.title}</h4>
+                  <p className="mt-1 text-xs opacity-90">{group.subtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenDeviceManager}
+                  disabled={isOpeningDeviceManager}
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${group.buttonClass}`}
+                >
+                  {isOpeningDeviceManager ? 'Opening...' : 'Open Device Manager'}
+                </button>
+              </div>
+              <ul className="mt-3 list-disc space-y-1.5 pl-5 font-medium">
+                {group.items.map((err, index) => (
+                  <li key={`${err.device_id || err.name}-${err.error_code}-${index}`}>
+                    <span>{err.name} (Code {err.error_code})</span>
+                    <span className="block text-xs font-normal opacity-90">
+                      {err.meaning}
+                      {err.hint ? ` · ${err.hint}` : ''}
+                    </span>
+                  </li>
                 ))}
               </ul>
+              {deviceManagerMessage && (
+                <p className="mt-2 text-xs font-medium opacity-90">{deviceManagerMessage}</p>
+              )}
             </div>
-          )}
+          ))}
 
           {!stats ? (
             <section className="rounded-2xl border border-[var(--rigmd-border)] bg-[#101821] p-6">
@@ -374,7 +431,7 @@ export default function SystemProfileView({
                     icon={Wifi}
                     title="Network"
                     value={stats.network?.adapter_name || 'Connection Test'}
-                    helper={stats.network?.has_active_adapter === false ? 'No active interface found' : 'Check your connection'}
+                    helper={stats.network?.has_active_adapter === false ? 'No active interface found' : 'Open connection test'}
                     onClick={() => handleCardClick('Network')}
                   />
                 </motion.div>

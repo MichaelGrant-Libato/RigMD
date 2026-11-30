@@ -185,7 +185,14 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         if (EvalComponent("drivers", "gpu", "display", "peripherals", "audio") && hasDeviceErrors)
         {
             var firstErr = deviceErrorsInScope.First();
-            var primary = $"Windows Device Manager reported error code {firstErr.ErrorCode} on '{firstErr.Name}'.";
+            var hint = DeviceErrorClassifier.ExtractHardwareHint(firstErr.DeviceId);
+            var primary = firstErr.ErrorCode == DeviceErrorClassifier.CodeMissingDriver
+                ? $"Windows Device Manager reports missing drivers for '{firstErr.Name}' (Code {firstErr.ErrorCode})." +
+                  (string.IsNullOrWhiteSpace(hint) ? string.Empty : $" {hint}.")
+                : $"Windows Device Manager reported status code {firstErr.ErrorCode} on '{firstErr.Name}'. {DeviceErrorClassifier.GetErrorMeaning(firstErr.ErrorCode)}";
+            var nextStep = firstErr.ErrorCode == DeviceErrorClassifier.CodeMissingDriver
+                ? "Open Windows Device Manager or check Windows Update (Optional updates) and the device maker's chipset drivers to install the missing driver."
+                : "Open Windows Device Manager or run the guided inspection below to check driver status and system error logs.";
             return new AutomaticDiagnosisResult
             {
                 ComponentStatus = ComponentStatus.Present,
@@ -196,7 +203,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 ActionCategory = "Troubleshoot",
                 ConfidenceLabel = "High",
                 Explanation = primary,
-                RecommendedNextStep = "Open Windows Device Manager or run the guided inspection below to check driver status and system error logs.",
+                RecommendedNextStep = nextStep,
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
                 {
@@ -1112,11 +1119,14 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 for (var i = 0; i < scopedErrors.Count; i++)
                 {
                     var error = scopedErrors[i];
+                    var description = string.IsNullOrWhiteSpace(error.Description)
+                        ? DeviceErrorClassifier.Describe(error)
+                        : error.Description;
                     proof.Add(new AutomaticDiagnosisProof
                     {
                         MetricId = DeviceErrorAttribution.MetricId(error), Label = error.Name,
                         Value = $"Device Manager code {error.ErrorCode}", Status = "high",
-                        Meaning = error.Description + " Review this specific code before choosing a repair."
+                        Meaning = $"{description} Review this specific code before choosing a repair."
                     });
                 }
             }

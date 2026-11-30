@@ -71,6 +71,35 @@ public class HardwareControllerTests
         }
     }
 
+    [Fact]
+    public void LiveHardware_EnrichesDeviceErrorsWithCategoryMeaningAndVendorHint()
+    {
+        var profile = new HardwareProfileDto
+        {
+            DeviceErrorsAvailable = true,
+            DeviceErrors =
+            [
+                new DeviceErrorDto
+                {
+                    Name = "PCI Device",
+                    DeviceId = @"PCI\VEN_8086&DEV_A840&SUBSYS_231417AA\3&11583659&0&A0",
+                    ErrorCode = 28
+                }
+            ]
+        };
+
+        var result = Assert.IsType<OkObjectResult>(new HardwareController(new StubProfileService(profile)).GetLiveHardware());
+        var errors = JsonSerializer.SerializeToElement(result.Value).GetProperty("device_errors");
+        Assert.Equal(1, errors.GetArrayLength());
+
+        var first = errors[0];
+        Assert.Equal("PCI Device", first.GetProperty("name").GetString());
+        Assert.Equal(28, first.GetProperty("error_code").GetInt32());
+        Assert.Equal("driver_missing", first.GetProperty("error_category").GetString());
+        Assert.Contains("driver installed", first.GetProperty("error_meaning").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(@"Intel PCI hardware (PCI\VEN_8086&DEV_A840)", first.GetProperty("hardware_hint").GetString());
+    }
+
     private sealed class StubProfileService(HardwareProfileDto profile) : IWindowsSystemProfileService
     {
         public HardwareProfileDto GetLiveSystemProfile() => profile;

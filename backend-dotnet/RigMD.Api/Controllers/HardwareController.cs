@@ -186,8 +186,20 @@ public class HardwareController : ControllerBase
                 {
                     name = e.Name,
                     device_id = e.DeviceId,
+                    pnp_class = e.PnpClass,
                     error_code = e.ErrorCode,
-                    description = e.Description
+                    error_category = string.IsNullOrWhiteSpace(e.ErrorCategory)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.ClassifyCategory(e.ErrorCode)
+                        : e.ErrorCategory,
+                    error_meaning = string.IsNullOrWhiteSpace(e.ErrorMeaning)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.GetErrorMeaning(e.ErrorCode)
+                        : e.ErrorMeaning,
+                    hardware_hint = string.IsNullOrWhiteSpace(e.HardwareHint)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.ExtractHardwareHint(e.DeviceId)
+                        : e.HardwareHint,
+                    description = string.IsNullOrWhiteSpace(e.Description)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.Describe(e)
+                        : e.Description
                 })
             });
         }
