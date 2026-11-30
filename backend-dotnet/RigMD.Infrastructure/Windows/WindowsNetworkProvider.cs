@@ -178,6 +178,10 @@ public class WindowsNetworkProvider :
                             result.PingLatencyMs = totalRoundtripTime / successfulPings;
                         }
                         result.PacketLossPercent = ((double)(pingCount - successfulPings) / pingCount) * 100;
+                        if (successfulPings == 0 && result.DnsResolutionSucceeded)
+                        {
+                            result.HttpsReachable = ProbeHttpsPort443(addresses);
+                        }
                     }
                     catch
                     {
@@ -254,5 +258,24 @@ public class WindowsNetworkProvider :
 
             return result;
         }
+    }
+
+    private static bool ProbeHttpsPort443(IPAddress[] addresses)
+    {
+        foreach (var address in addresses.Take(2))
+        {
+            try
+            {
+                using var tcp = new TcpClient(address.AddressFamily);
+                var connectTask = tcp.ConnectAsync(address, 443);
+                if (connectTask.Wait(TimeSpan.FromSeconds(2)) && tcp.Connected)
+                    return true;
+            }
+            catch
+            {
+                // Try next resolved address before concluding HTTPS is unreachable.
+            }
+        }
+        return false;
     }
 }

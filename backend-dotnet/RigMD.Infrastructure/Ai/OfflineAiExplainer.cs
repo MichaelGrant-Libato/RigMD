@@ -14,17 +14,19 @@ public class OfflineAiExplainer : IAiExplainer
 
     public Task<string> GenerateExplanationAsync(DiagnosticResult result, DiagnosticSymptomPayload symptomPayload)
     {
-        if (result.DiagnosedCategory.Equals("No active issue detected", StringComparison.OrdinalIgnoreCase))
-        {
+        var category = result.DiagnosedCategory ?? string.Empty;
+        if (category.Equals("No active issue detected", StringComparison.OrdinalIgnoreCase))
             return Task.FromResult(BuildNoIssueExplanation(result.Proof));
-        }
+
+        if (category.Equals("Component not present", StringComparison.OrdinalIgnoreCase))
+            return Task.FromResult("The selected hardware component was not detected on this device during a completed Windows check. No repair or adjustment is needed.");
 
         return Task.FromResult(
             BuildPlainExplanation(
-                result.DiagnosedCategory,
+                category,
                 result.ConfidenceLabel,
                 result.Evidence,
-                result.AllLiveProof));
+                result.AllLiveProof.Count > 0 ? result.AllLiveProof : result.Proof));
     }
 
     private string BuildNoIssueExplanation(List<DiagnosticProofItem> proof)
@@ -48,38 +50,47 @@ public class OfflineAiExplainer : IAiExplainer
         List<DiagnosticEvidenceItem> evidence,
         List<DiagnosticProofItem> proof)
     {
-        var cat = (category ?? string.Empty).ToLowerInvariant();
+        var cat = category.ToLowerInvariant();
         var liveFindings = new List<string>();
 
-        DiagnosticProofItem? FindProof(params string[] labels)
-        {
-            return proof.FirstOrDefault(x =>
+        DiagnosticProofItem? FindProof(params string[] labels) =>
+            proof.FirstOrDefault(x =>
                 labels.Any(l => x.Label.Contains(l, StringComparison.OrdinalIgnoreCase)));
-        }
 
-        bool HasPressure(params string[] labels)
-        {
-            var p = FindProof(labels);
-            return p != null && (p.Status.Equals("elevated", StringComparison.OrdinalIgnoreCase) ||
-                                 p.Status.Equals("high", StringComparison.OrdinalIgnoreCase));
-        }
+        bool HasPressure(params string[] labels) =>
+            proof.Any(x =>
+                labels.Any(l => x.Label.Contains(l, StringComparison.OrdinalIgnoreCase)) &&
+                (x.Status.Equals("elevated", StringComparison.OrdinalIgnoreCase) ||
+                 x.Status.Equals("high", StringComparison.OrdinalIgnoreCase) ||
+                 x.Status.Equals("still needs attention", StringComparison.OrdinalIgnoreCase)));
 
-        string ProofValue(params string[] labels)
-        {
-            return FindProof(labels)?.Value ?? string.Empty;
-        }
+        string ProofValue(params string[] labels) =>
+            FindProof(labels)?.Value ?? string.Empty;
 
         var cpuVal = ProofValue("CPU load", "Processor (CPU)");
+        var cpuTempVal = ProofValue("Processor temperature", "CPU temperature");
+        var gpuTempVal = ProofValue("Graphics temperature", "GPU temperature");
         var ramVal = ProofValue("RAM usage", "Physical Memory (RAM)");
-        var storageVal = ProofValue("Storage usage", "Storage & S.M.A.R.T.");
+        var storageVal = ProofValue("Storage space", "Storage usage", "Storage & S.M.A.R.T.");
+        var driveHealthVal = ProofValue("Drive-health warnings", "Storage health");
         var gpuVal = ProofValue("Graphics & Drivers");
-        var netVal = ProofValue("Network Connectivity");
+        var dnsVal = ProofValue("Website address lookup");
+        var latencyVal = ProofValue("Connection test latency", "Network Connectivity");
+        var lossVal = ProofValue("Connection test replies lost");
+        var batteryVal = ProofValue("Battery & Power State", "Battery");
 
-        if (cat.Contains("application crash") || cat.Contains("system crash") || cat.Contains("stop error"))
+        if (cat.Contains("application crash"))
         {
+            var appCrashVal = ProofValue("Application crash records");
+            if (!string.IsNullOrEmpty(appCrashVal)) liveFindings.Add($"application crash records: {appCrashVal}");
             if (!string.IsNullOrEmpty(cpuVal)) liveFindings.Add($"CPU is at {cpuVal}");
             if (!string.IsNullOrEmpty(ramVal)) liveFindings.Add($"RAM is at {ramVal}");
-            if (!string.IsNullOrEmpty(gpuVal)) liveFindings.Add($"graphics/driver status is {gpuVal}");
+        }
+        else if (cat.Contains("system crash") || cat.Contains("stop error"))
+        {
+            var sysCrashVal = ProofValue("System crash or unexpected restart records");
+            if (!string.IsNullOrEmpty(sysCrashVal)) liveFindings.Add($"system stability records: {sysCrashVal}");
+            if (!string.IsNullOrEmpty(gpuVal)) liveFindings.Add($"device status: {gpuVal}");
         }
         else if (cat.Contains("os performance") || cat.Contains("memory") || cat.Contains("resource exhaustion"))
         {
@@ -89,7 +100,7 @@ public class OfflineAiExplainer : IAiExplainer
                 liveFindings.Add($"RAM usage is {ramVal}");
             if (HasPressure("Browser workload"))
                 liveFindings.Add($"browser workload is {ProofValue("Browser workload")}");
-            if (HasPressure("Storage usage", "Storage & S.M.A.R.T.") && !string.IsNullOrEmpty(storageVal))
+            if (HasPressure("Storage space", "Storage usage", "Storage & S.M.A.R.T.") && !string.IsNullOrEmpty(storageVal))
                 liveFindings.Add($"storage is {storageVal}");
         }
         else if (cat.Contains("boot") || cat.Contains("startup"))
@@ -99,22 +110,48 @@ public class OfflineAiExplainer : IAiExplainer
         }
         else if (cat.Contains("storage"))
         {
-            if (!string.IsNullOrEmpty(storageVal)) liveFindings.Add($"storage is {storageVal}");
+            if (!string.IsNullOrEmpty(storageVal)) liveFindings.Add($"storage capacity is {storageVal}");
+            if (!string.IsNullOrEmpty(driveHealthVal)) liveFindings.Add($"drive health check: {driveHealthVal}");
         }
         else if (cat.Contains("thermal") || cat.Contains("cpu"))
         {
-            if (!string.IsNullOrEmpty(cpuVal)) liveFindings.Add($"CPU is at {cpuVal}");
+            if (!string.IsNullOrEmpty(cpuVal)) liveFindings.Add($"CPU load is {cpuVal}");
+            if (!string.IsNullOrEmpty(cpuTempVal)) liveFindings.Add($"CPU temperature is {cpuTempVal}");
+            if (!string.IsNullOrEmpty(gpuTempVal)) liveFindings.Add($"GPU temperature is {gpuTempVal}");
             var game = ProofValue("Game or launcher process");
             if (!string.IsNullOrEmpty(game) && game != "None detected")
                 liveFindings.Add($"active workload detected: {game}");
         }
-        else if (cat.Contains("driver") || cat.Contains("display"))
+        else if (cat.Contains("device status") || cat.Contains("driver") || cat.Contains("display"))
         {
-            if (!string.IsNullOrEmpty(gpuVal)) liveFindings.Add($"graphics and driver status shows {gpuVal}");
+            var flaggedDevices = proof
+                .Where(p => p.Status.Equals("high", StringComparison.OrdinalIgnoreCase) &&
+                            p.Value.Contains("Device Manager code", StringComparison.OrdinalIgnoreCase))
+                .Select(p => $"{p.Label} ({p.Value})")
+                .ToList();
+            if (flaggedDevices.Count > 0)
+                liveFindings.Add(string.Join(", ", flaggedDevices.Take(3)));
+            else if (!string.IsNullOrEmpty(gpuVal))
+                liveFindings.Add($"device status shows {gpuVal}");
         }
         else if (cat.Contains("network"))
         {
-            if (!string.IsNullOrEmpty(netVal)) liveFindings.Add($"network connectivity shows {netVal}");
+            if (!string.IsNullOrEmpty(dnsVal)) liveFindings.Add($"address lookup: {dnsVal}");
+            if (!string.IsNullOrEmpty(latencyVal)) liveFindings.Add($"latency: {latencyVal}");
+            if (!string.IsNullOrEmpty(lossVal)) liveFindings.Add($"packet loss: {lossVal}");
+        }
+        else if (cat.Contains("battery"))
+        {
+            if (!string.IsNullOrEmpty(batteryVal)) liveFindings.Add($"battery state is {batteryVal}");
+        }
+        else if (cat.Contains("unavailable"))
+        {
+            var missingLabels = proof
+                .Where(p => p.Status.Equals("unknown", StringComparison.OrdinalIgnoreCase))
+                .Select(p => p.Label)
+                .ToList();
+            if (missingLabels.Count > 0)
+                liveFindings.Add($"unavailable or unassessed checks: {string.Join(", ", missingLabels.Take(4))}");
         }
 
         string reason;
@@ -138,53 +175,68 @@ public class OfflineAiExplainer : IAiExplainer
         string intro;
         if (cat.Contains("application crash"))
         {
-            intro = "When individual programs freeze or close unexpectedly, the cause is usually recorded in Windows Reliability Monitor and Application Event Logs rather than live resource usage alone.";
+            intro = "When individual programs freeze or close unexpectedly, the details are recorded in Windows Reliability Monitor and Application Event Logs rather than live CPU or RAM percentages alone.";
         }
         else if (cat.Contains("system crash") || cat.Contains("stop error"))
         {
-            intro = "Unexpected restarts or blue-screen stop errors typically point to a driver fault, Windows system file issue, or hardware instability logged in Windows Event Viewer.";
+            intro = "Unexpected restarts, display driver resets, or stop errors point to events recorded in Windows System Logs that need driver or stability review.";
         }
-        else if (cat.Contains("memory pressure") || cat.Contains("high memory"))
+        else if (cat.Contains("memory pressure") || cat.Contains("high memory") || cat.Contains("resource exhaustion"))
         {
             intro = HasPressure("RAM usage", "Physical Memory (RAM)")
-                ? "RAM use exceeded RigMD's workload review threshold. This reading alone does not establish paging, a memory leak or faulty RAM."
+                ? "Running apps exceeded RigMD's memory review threshold. This reading alone does not establish paging, a memory leak, or faulty RAM."
                 : "An application memory warning needs review separately from the total RAM usage. This does not establish a memory leak or faulty RAM.";
         }
         else if (cat.Contains("elevated cpu"))
         {
-            intro = "Your processor is handling a heavy active workload from running applications or background tasks.";
+            intro = "Your processor is handling heavy active work from running apps or background tasks.";
         }
-        else if (category == "OS performance degradation")
+        else if (cat.Contains("os performance"))
         {
-            intro = HasPressure("Storage usage", "Storage & S.M.A.R.T.")
-                ? "Your computer may feel slow because Windows is under load from memory, background apps, startup programs, or storage usage."
-                : "Your computer may feel slow because Windows is under load from memory, active apps, browser tabs, or startup programs.";
+            intro = HasPressure("Storage space", "Storage usage", "Storage & S.M.A.R.T.")
+                ? "System responsiveness can suffer when memory, CPU, or main storage space run near RigMD's review thresholds."
+                : "System responsiveness can suffer when active apps or background tasks place sustained pressure on CPU or memory.";
+        }
+        else if (cat.Contains("storage health"))
+        {
+            intro = "Windows reported a drive-health warning for your storage device; back up important files before making system changes.";
         }
         else if (cat.Contains("storage"))
         {
-            intro = HasPressure("Storage usage", "Storage & S.M.A.R.T.")
-                ? "This points toward high storage usage or a drive health warning, which can slow down file access, updates, and caching."
-                : "This check focused on your storage drives, free space, and S.M.A.R.T. health status.";
+            intro = HasPressure("Storage space", "Storage usage")
+                ? "Available space on a monitored volume crossed RigMD's storage review threshold, which can hinder Windows updates and caching."
+                : "This check focused on your storage capacity and Windows drive-health status.";
         }
-        else if (category == "Driver conflict")
+        else if (cat.Contains("device status") || cat.Contains("driver conflict"))
         {
-            intro = "This points to a hardware driver issue where Windows and a connected device or adapter may not be communicating cleanly.";
+            var hasCode28 = proof.Any(p => p.Value.Contains("code 28", StringComparison.OrdinalIgnoreCase));
+            intro = hasCode28
+                ? "Windows Device Manager shows a device without an installed driver (Code 28). Check Windows Optional Updates or your PC maker's drivers rather than assuming a hardware defect."
+                : "Windows Device Manager reported a non-zero status code for one or more devices; review the exact code before applying changes.";
         }
-        else if (category == "Boot and startup failure")
+        else if (cat.Contains("boot") || cat.Contains("startup"))
         {
-            intro = "Slow startup times are usually caused by too many apps launching at Windows sign-in, accumulated temporary caches, or boot drive load.";
+            intro = "Startup duration depends on launch programs, background services, and boot drive readiness; startup entries alone do not time how long Windows takes to sign in.";
         }
-        else if (category == "Display driver behavior")
+        else if (cat.Contains("display"))
         {
-            intro = "This points to the graphics adapter, display driver, or monitor connection path.";
+            intro = "This check reviewed graphics adapter status, Device Manager codes, and reported displays.";
         }
-        else if (category == "Thermal condition")
+        else if (cat.Contains("thermal"))
         {
-            intro = "This check focused on processor heat and cooling load. When a PC runs warm, it may lower clock speeds to protect hardware.";
+            intro = "Measured temperatures or heat-throttling indicators reached RigMD's thermal review threshold; verify airflow, vents, and cooling limits.";
         }
         else if (cat.Contains("network"))
         {
-            intro = "This check focused on your network adapter, ping latency, and DNS name resolution.";
+            intro = "This check examined your network adapter, website address lookup (DNS), reachability, and Wi-Fi signal readings.";
+        }
+        else if (cat.Contains("battery"))
+        {
+            intro = "Battery charge dropped to RigMD's low-charge review level while unplugged; connect power and review battery wear separately if drain continues.";
+        }
+        else if (cat.Contains("unavailable"))
+        {
+            intro = "Some measurements required for this check could not be verified or confirmed by Windows, so no healthy verdict was inferred.";
         }
         else
         {
@@ -193,13 +245,13 @@ public class OfflineAiExplainer : IAiExplainer
 
         var coverage = confidenceLabel.ToLowerInvariant() switch
         {
-            "available" => "Evidence was available for the measurements checked.",
-            "partial" => "Some evidence was unavailable; review the missing measurements separately.",
-            "unavailable" => "The required evidence was unavailable.",
-            "contextonly" => "Only contextual information was collected.",
-            "notapplicable" => "This check is not applicable to the reported hardware.",
-            _ => "The saved rating is not a validated likelihood of a cause or hardware fault."
+            "available" => "Readings were available for the items checked.",
+            "partial" => "Some readings were unavailable; review unverified items separately.",
+            "unavailable" => "The required readings were unavailable.",
+            "contextonly" => "Only contextual hardware details were available.",
+            "notapplicable" => "This check does not apply to the detected hardware.",
+            _ => "Threshold alerts indicate items to review, not a confirmed hardware failure."
         };
-        return $"{intro} Scan readings: {reason}. {coverage} Review the recommended next step before approving any change.";
+        return $"{intro} Scan readings: {reason}. {coverage} Review the recommended next steps before approving any change.";
     }
 }

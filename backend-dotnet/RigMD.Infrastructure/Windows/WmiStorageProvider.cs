@@ -96,18 +96,23 @@ public class WmiStorageProvider : IStorageProvider
         const string storageNamespace = @"root\Microsoft\Windows\Storage";
         try
         {
-            var devices = new List<(string Name, string Serial, ulong Size, int Media)>();
+            var devices = new List<(string Name, string Serial, ulong Size, int Media, bool HealthWarning)>();
             try
             {
                 using var mediaQuery = new ManagementObjectSearcher(storageNamespace,
-                    "SELECT FriendlyName, SerialNumber, Size, MediaType FROM MSFT_PhysicalDisk");
+                    "SELECT FriendlyName, SerialNumber, Size, MediaType, HealthStatus, OperationalStatus FROM MSFT_PhysicalDisk");
                 using var media = mediaQuery.Get();
                 foreach (ManagementObject row in media)
                 using (row)
                     if (ulong.TryParse(row["Size"]?.ToString(), out var size) &&
                         int.TryParse(row["MediaType"]?.ToString(), out var kind))
+                    {
+                        var healthStatus = int.TryParse(row["HealthStatus"]?.ToString(), out var hs) ? hs : (int?)null;
+                        var operationalStatuses = row["OperationalStatus"] as ushort[];
                         devices.Add((row["FriendlyName"]?.ToString()?.Trim() ?? "",
-                            row["SerialNumber"]?.ToString()?.Trim() ?? "", size, kind));
+                            row["SerialNumber"]?.ToString()?.Trim() ?? "", size, kind,
+                            ReportsModernHealthWarning(healthStatus, operationalStatuses)));
+                    }
             }
             catch (ManagementException) { }
 
@@ -142,12 +147,17 @@ public class WmiStorageProvider : IStorageProvider
                 if (matches.Length == 0 && !string.IsNullOrWhiteSpace(name))
                     matches = devices.Where(item => item.Size == size &&
                         string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-                var mediaType = matches.Length == 1 ? matches[0].Media switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => null } : null;
-                if (mediaType is not null)
+                if (matches.Length == 1)
                 {
-                    drive.MediaType = mediaType;
-                    drive.Type = mediaType == "SSD" && bus is ("SATA" or "NVMe") ? $"{bus} SSD" : mediaType;
-                    drive.DetectionSource = "Windows storage bus and media type";
+                    if (matches[0].HealthWarning)
+                        drive.IsFailingSmart = true;
+                    var mediaType = matches[0].Media switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => null };
+                    if (mediaType is not null)
+                    {
+                        drive.MediaType = mediaType;
+                        drive.Type = mediaType == "SSD" && bus is ("SATA" or "NVMe") ? $"{bus} SSD" : mediaType;
+                        drive.DetectionSource = "Windows storage bus and media type";
+                    }
                 }
             }
         }
@@ -193,6 +203,11 @@ public class WmiStorageProvider : IStorageProvider
 
     internal static bool ReportsHealthWarning(string? status) =>
         status?.Trim().ToLowerInvariant() is "pred fail" or "error" or "degraded";
+
+    // In MSFT_PhysicalDisk: HealthStatus 2 = Unhealthy; OperationalStatus 5 = Predictive Failure, 6 = Error.
+    internal static bool ReportsModernHealthWarning(int? healthStatus, IEnumerable<ushort>? operationalStatuses) =>
+        healthStatus == 2 ||
+        (operationalStatuses != null && operationalStatuses.Any(s => s is 5 or 6));
 
     private Dictionary<string, int> GetLogicalToPhysicalMapping()
     {

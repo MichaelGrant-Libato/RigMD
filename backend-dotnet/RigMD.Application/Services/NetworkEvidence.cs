@@ -6,6 +6,29 @@ internal static class NetworkEvidence
 {
     internal const double LatencyWarningMs = 150;
     internal const double LossWarningPercent = 5;
+
+    internal static bool IsIcmpFilteredButReachable(NetworkStatsDto? net) =>
+        net is not null &&
+        net.HasActiveAdapter &&
+        net.DnsResolutionSucceeded &&
+        net.HttpsReachable == true &&
+        !net.PingLatencyMs.HasValue &&
+        net.PacketLossPercent is >= 100;
+
+    internal static bool HasConnectivityWarning(NetworkStatsDto? net)
+    {
+        if (net == null) return false;
+        var icmpFiltered = IsIcmpFilteredButReachable(net);
+        return !net.HasActiveAdapter ||
+               !net.HasIpv4Address ||
+               !net.HasDefaultGateway ||
+               !net.HasDnsServers ||
+               !net.DnsResolutionSucceeded ||
+               (!icmpFiltered && (net.PacketLossPercent ?? 0) >= LossWarningPercent) ||
+               (net.PingLatencyMs ?? 0) >= LatencyWarningMs ||
+               (net.IsWifi && net.WifiSignalStrength is > 0 and <= 45);
+    }
+
     public static List<AutomaticDiagnosisProof> Read(NetworkStatsDto? net)
     {
         var proof = new List<AutomaticDiagnosisProof>();
@@ -33,14 +56,27 @@ internal static class NetworkEvidence
         Flag("network_gateway", "Default IPv4 gateway", net.HasDefaultGateway, "A missing default route may prevent access outside the local network.");
         Flag("network_dns_config", "DNS server configuration", net.HasDnsServers, $"{adapterSource} Configured address-lookup servers are checked separately from a live lookup; their presence does not establish that they are reachable.");
         Flag("network_dns", "Website address lookup", net.DnsResolutionSucceeded, $"Target: {net.DnsTestHost}. {net.DnsResolutionMessage}");
-        Add("network_latency", "Connection test latency", net.PingLatencyMs is >= 0 ? $"{net.PingLatencyMs} ms" : "Unavailable",
-            net.PingLatencyMs is null or < 0 ? "unknown" : net.PingLatencyMs >= LatencyWarningMs ? "high" : "normal",
-            "Average successful ICMP replies to 8.8.8.8. RigMD flags 150 ms for review; one target does not represent every service.");
+        var icmpFiltered = IsIcmpFilteredButReachable(net);
+        Add("network_latency", "Connection test latency",
+            net.PingLatencyMs is >= 0 ? $"{net.PingLatencyMs} ms"
+                : icmpFiltered ? "ICMP blocked (HTTPS ok)" : "Unavailable",
+            net.PingLatencyMs is null or < 0
+                ? icmpFiltered ? "info" : "unknown"
+                : net.PingLatencyMs >= LatencyWarningMs ? "high" : "normal",
+            icmpFiltered
+                ? "ICMP ping probes did not receive a reply, while DNS lookup and port 443 HTTPS reachability succeeded. This network or firewall likely filters ping packets."
+                : "Average successful ICMP replies to 8.8.8.8. RigMD flags 150 ms for review; one target does not represent every service.");
         var loss = net.PacketLossPercent;
         var valid = loss.HasValue && double.IsFinite(loss.Value) && loss.Value is >= 0 and <= 100;
-        Add("network_loss", "Connection test replies lost", valid ? $"{loss:0.#}%" : "Unavailable",
-            !valid ? "unknown" : loss >= LossWarningPercent ? "high" : "normal",
-            "Four ICMP requests to 8.8.8.8. Missing replies may reflect filtering or an unreachable target; this alone does not prove an internet outage.");
+        Add("network_loss", "Connection test replies lost",
+            icmpFiltered ? "ICMP filtered (HTTPS reachable)"
+                : valid ? $"{loss:0.#}%" : "Unavailable",
+            !valid ? "unknown"
+                : icmpFiltered ? "info"
+                : loss >= LossWarningPercent ? "high" : "normal",
+            icmpFiltered
+                ? "All four ICMP ping probes timed out, but web port 443 connectivity succeeded. Web browsing is reachable despite ping filtering."
+                : "Four ICMP requests to 8.8.8.8. Missing replies may reflect filtering or an unreachable target; this alone does not prove an internet outage.");
         if (net.IsWifi)
             Add("network_signal", "Wi-Fi signal", net.WifiSignalStrength is > 0 and <= 100 ? $"{net.WifiSignalStrength}%" : "Unavailable",
                 net.WifiSignalStrength is <= 0 or > 100 ? "unknown" : net.WifiSignalStrength <= 45 ? "high" : "normal",

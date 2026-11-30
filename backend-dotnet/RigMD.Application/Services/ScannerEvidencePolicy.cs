@@ -124,8 +124,13 @@ internal static class ScannerEvidencePolicy
     private static string Category(AutomaticDiagnosisProof[] warnings, string original, string scenario)
     {
         bool Has(string id) => warnings.Any(p => p.MetricId == id);
+        bool HasNonMissingDriverDeviceError() => warnings.Any(p =>
+            p.MetricId.StartsWith("device_error_", StringComparison.Ordinal) &&
+            !p.Value.Equals("Device Manager code 28", StringComparison.OrdinalIgnoreCase));
+        bool HasAnyDeviceError() => warnings.Any(p => p.MetricId.StartsWith("device_error_", StringComparison.Ordinal));
+
         if (Has("storage_health")) return "Storage health behavior";
-        if (warnings.Any(p => p.MetricId.StartsWith("device_error_"))) return "Device status warning";
+        if (HasNonMissingDriverDeviceError()) return "Device status warning";
         if (Has("cpu_temperature") || Has("gpu_temperature") || Has("cpu_throttling")) return "Thermal condition";
         if (Has("application_crash_history")) return "Application crash history requires review";
         if (Has("system_crash_history")) return "System crash or stop error requires review";
@@ -135,6 +140,7 @@ internal static class ScannerEvidencePolicy
         if (Has("cpu_usage")) return "Elevated CPU Utilization";
         if (Has("storage_usage")) return "Elevated Storage Utilization";
         if (warnings.Any(p => p.MetricId.StartsWith("network_"))) return "Network issue";
+        if (HasAnyDeviceError()) return "Device status warning";
         if (Has("battery_charge")) return "Low battery charge";
         return original == "No Active Issue Detected" ? "Measured warning requires review" : original;
     }

@@ -1000,8 +1000,9 @@ public class ResolutionService
         HardwareProfileDto hardware)
     {
         var network = hardware.Network;
-        var pingOk = !network.PingLatencyMs.HasValue || network.PingLatencyMs.Value < 120;
-        var lossOk = !network.PacketLossPercent.HasValue || network.PacketLossPercent.Value < 5;
+        var icmpFiltered = NetworkEvidence.IsIcmpFilteredButReachable(network);
+        var pingOk = icmpFiltered || !network.PingLatencyMs.HasValue || network.PingLatencyMs.Value < NetworkEvidence.LatencyWarningMs;
+        var lossOk = icmpFiltered || !network.PacketLossPercent.HasValue || network.PacketLossPercent.Value < NetworkEvidence.LossWarningPercent;
         var signalOk = !network.IsWifi || network.WifiSignalStrength <= 0 || network.WifiSignalStrength > 45;
         var resolved =
             network.HasActiveAdapter &&
@@ -1059,14 +1060,8 @@ public class ResolutionService
             .ToArray());
     }
 
-    private static DiskVolumeDto? GetPrimaryDisk(HardwareProfileDto hardware)
-    {
-        return hardware.AllDisks?
-            .FirstOrDefault(disk =>
-                disk.Drive.Equals("C:\\", StringComparison.OrdinalIgnoreCase) ||
-                disk.Mountpoint.Equals("C:\\", StringComparison.OrdinalIgnoreCase))
-            ?? hardware.AllDisks?.FirstOrDefault();
-    }
+    private static DiskVolumeDto? GetPrimaryDisk(HardwareProfileDto hardware) =>
+        StorageVolumePolicy.GetPrimaryVolume(hardware);
 
     private static string BuildEventProofValue(
         IReadOnlyList<WindowsEventSummaryDto> eventsSinceDiagnosis,

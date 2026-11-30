@@ -190,6 +190,7 @@ public class NetworkStatsDto
     public int WifiSignalStrength { get; set; }
     public long? PingLatencyMs { get; set; }
     public double? PacketLossPercent { get; set; }
+    public bool? HttpsReachable { get; set; }
     public string MacAddress { get; set; } = string.Empty;
     public string IpAddress { get; set; } = string.Empty;
 }

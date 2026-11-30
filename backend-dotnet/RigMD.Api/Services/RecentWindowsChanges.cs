@@ -58,12 +58,28 @@ public static class RecentWindowsChanges
     {
         var criterion = application
             ? "(EventID=1000 and Provider[@Name='Application Error']) or (EventID=1001 and Provider[@Name='Windows Error Reporting']) or (EventID=1002 and Provider[@Name='Application Hang']) or (EventID=1026 and Provider[@Name='.NET Runtime'])"
-            : "(EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or (EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or (EventID=6008 and Provider[@Name='EventLog'])";
+            : "(EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or (EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or (EventID=6008 and Provider[@Name='EventLog']) or (EventID=4101 and Provider[@Name='Display']) or ((EventID=18 or EventID=19 or EventID=20) and Provider[@Name='Microsoft-Windows-WHEA-Logger'])";
         var log = application ? "Application" : "System";
         var section = ReadEvents(log, log, criterion, EventStamp(start),
             record => Describe(record, record.ProviderName ?? "Windows event", application ? "AppName" : "BugcheckCode"),
-            token, until: EventStamp(end));
+            token, until: EventStamp(end), skipRecord: application ? null : IsCleanPowerButtonEvent41);
         return new(start, end, section.Events, section.Coverage);
+    }
+
+    private static bool IsCleanPowerButtonEvent41(EventRecord record)
+    {
+        if (record.Id != 41 || string.IsNullOrWhiteSpace(record.ProviderName) ||
+            !record.ProviderName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
+            return false;
+        try
+        {
+            var document = System.Xml.Linq.XDocument.Parse(record.ToXml());
+            var data = document.Descendants().Where(e => e.Name.LocalName == "Data").ToList();
+            var bugcheck = data.FirstOrDefault(e => e.Attribute("Name")?.Value == "BugcheckCode")?.Value?.Trim();
+            var buttonTs = data.FirstOrDefault(e => e.Attribute("Name")?.Value == "PowerButtonTimestamp")?.Value?.Trim();
+            return bugcheck == "0" && ulong.TryParse(buttonTs, out var ts) && ts > 0;
+        }
+        catch { return false; }
     }
 
     private static string EventStamp(DateTimeOffset time) =>
@@ -85,7 +101,8 @@ public static class RecentWindowsChanges
     }
 
     private static (WindowsChange[] Events, ChangeCoverage Coverage) ReadEvents(string kind, string log, string criterion,
-        string stamp, Func<EventRecord, string> describe, CancellationToken token, string? until = null)
+        string stamp, Func<EventRecord, string> describe, CancellationToken token, string? until = null,
+        Func<EventRecord, bool>? skipRecord = null)
     {
         var entries = new List<WindowsChange>();
         try
@@ -99,6 +116,7 @@ public static class RecentWindowsChanges
                 token.ThrowIfCancellationRequested();
                 using var record = reader.ReadEvent(TimeSpan.FromMilliseconds(500));
                 if (record is null) break;
+                if (skipRecord != null && skipRecord(record)) continue;
                 if (record.TimeCreated is { } time)
                     entries.Add(new(time.ToUniversalTime(), kind, describe(record)));
             }

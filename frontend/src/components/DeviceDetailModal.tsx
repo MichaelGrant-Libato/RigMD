@@ -11,7 +11,7 @@ import InstalledAppsPanel from './InstalledAppsPanel';
 import SystemInventoryPanel from './SystemInventoryPanel';
 
 const storageViews = [['overview', 'Overview'], ['apps', 'Installed apps'], ['drivers', 'Drivers'], ['services', 'Services']] as const;
-type StorageView = typeof storageViews[number][0];
+export type StorageView = typeof storageViews[number][0];
 
 export type HardwareType = 'CPU' | 'Memory' | 'Storage' | 'GPU' | 'Network' | 'OS' | 'Device' | 'Battery' | 'Power';
 
@@ -22,6 +22,7 @@ interface DeviceDetailModalProps {
   stats: HardwareStats | null;
   feed?: DeviceFeed;
   onMemoryCheck?: () => void;
+  initialStorageView?: StorageView;
 }
 
 function text(value?: string | null) {
@@ -98,10 +99,10 @@ function ActivityChart({ title, label, now, color, rows, upperBound, ticks }: {
   );
 }
 
-export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats, feed, onMemoryCheck }: DeviceDetailModalProps) {
+export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats, feed, onMemoryCheck, initialStorageView = 'overview' }: DeviceDetailModalProps) {
   const [selectedDiskIndex, setSelectedDiskIndex] = useState(0);
   const [selectedGpuId, setSelectedGpuId] = useState('');
-  const [storageView, setStorageView] = useState<StorageView>('overview');
+  const [storageView, setStorageView] = useState<StorageView>(initialStorageView);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const availableStorage = stats?.storage_drives;
@@ -110,8 +111,8 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
     if (!isOpen) return;
     setSelectedDiskIndex(0);
     setSelectedGpuId('');
-    setStorageView('overview');
-  }, [isOpen, hardwareType]);
+    setStorageView(hardwareType === 'Storage' ? initialStorageView : 'overview');
+  }, [isOpen, hardwareType, initialStorageView]);
 
   useEffect(() => {
     if (!isOpen) return;

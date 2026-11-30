@@ -112,12 +112,19 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         var cpuUsage = hw.Cpu.UsagePercent;
         var cpuTemp = hw.Cpu.TemperatureCelsius;
         var ramUsage = hw.Ram.UsageAvailable == false ? double.NaN : hw.Ram.UsagePercent;
-        var maxDiskUsage = hw.AllDisks.Any()
-            ? hw.AllDisks.Max(d => d.UsagePercent)
-            : hw.StorageDrives.FirstOrDefault()?.UsagePercent ?? 0;
+        var storageEvaluation = StorageVolumePolicy.Evaluate(hw);
+        var maxDiskUsage = storageEvaluation.EffectiveUsagePercent;
         var smartFailing = hw.StorageDrives.Any(d => d.IsFailingSmart);
         var deviceErrorsInScope = DeviceErrorAttribution.SelectForScope(hw.DeviceErrors, mode, scenarioId, selectedComponents);
         var hasDeviceErrors = deviceErrorsInScope.Count > 0;
+        var hasFaultDeviceErrors = deviceErrorsInScope.Any(e => e.ErrorCode != DeviceErrorClassifier.CodeMissingDriver);
+        var hasHigherResourceOrThermalUrgency =
+            (EvalComponent("cpu", "thermal") && (hw.Cpu.IsThermallyThrottling || cpuTemp is >= 85)) ||
+            (EvalComponent("thermal", "gpu") && hw.Gpu.TemperatureCelsius is >= 85) ||
+            (EvalComponent("cpu") && cpuUsage >= CpuLoadThresholds.Elevated) ||
+            (EvalComponent("storage") && storageEvaluation.IsElevated) ||
+            (EvalComponent("memory") && ramUsage >= MemoryPressureRules.HighUsagePercent) ||
+            (EvalComponent("network") && NetworkEvidence.HasConnectivityWarning(hw.Network));
         var browserMemoryMb = hw.ProcessInsights?.BrowserMemoryMb ?? 0;
         var browserProcs = hw.ProcessInsights?.BrowserProcessCount ?? 0;
         var memLeakWarning = hw.ProcessInsights?.MemoryLeakWarning;
@@ -182,7 +189,9 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             };
         }
 
-        if (EvalComponent("drivers", "gpu", "display", "peripherals", "audio") && hasDeviceErrors)
+        if (EvalComponent("drivers", "gpu", "display", "peripherals", "audio") &&
+            hasDeviceErrors &&
+            (hasFaultDeviceErrors || !hasHigherResourceOrThermalUrgency))
         {
             var firstErr = deviceErrorsInScope.First();
             var hint = DeviceErrorClassifier.ExtractHardwareHint(firstErr.DeviceId);
@@ -293,9 +302,13 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         }
 
         // 5. Storage utilization check (evaluated before moderate RAM/browser workload so storage issues are not masked)
-        if (EvalComponent("storage") && maxDiskUsage >= 80)
+        if (EvalComponent("storage") && storageEvaluation.IsElevated)
         {
-            var primary = $"Storage volume usage is elevated at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType}.";
+            var volumeLabel = storageEvaluation.TriggerVolume?.Drive?.TrimEnd('\\');
+            var freeText = storageEvaluation.FreeGb.HasValue ? $" ({storageEvaluation.FreeGb:0.#} GB free)" : string.Empty;
+            var primary = string.IsNullOrWhiteSpace(volumeLabel)
+                ? $"Storage volume usage is elevated at {maxDiskUsage:0.#}%{freeText} on {hw.PrimaryStorageType}."
+                : $"Storage volume {volumeLabel} usage is elevated at {maxDiskUsage:0.#}%{freeText} on {hw.PrimaryStorageType}.";
             return new AutomaticDiagnosisResult
             {
                 ComponentStatus = ComponentStatus.Present,
@@ -320,7 +333,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         // 6. Network connectivity check
         if (EvalComponent("network") && hw.Network != null &&
             (!hw.Network.HasActiveAdapter ||
-             (hw.Network.PacketLossPercent ?? 0) >= 5 ||
+             (!NetworkEvidence.IsIcmpFilteredButReachable(hw.Network) && (hw.Network.PacketLossPercent ?? 0) >= 5) ||
              (hw.Network.PingLatencyMs ?? 0) >= 150 ||
              (hw.Network.IsWifi && hw.Network.WifiSignalStrength is > 0 and <= 45)))
         {
@@ -590,20 +603,13 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         var thermalIssue = hw.Cpu.IsThermallyThrottling ||
             (cpuTemp.HasValue && cpuTemp.Value >= 85) || hw.Gpu.TemperatureCelsius is >= 85;
         var thermalSummary = $"Thermal check recorded CPU temperature {(cpuTemp.HasValue ? $"{cpuTemp.Value:0.#}°C" : "unavailable")}, GPU temperature {(hw.Gpu.TemperatureCelsius.HasValue ? $"{hw.Gpu.TemperatureCelsius.Value:0.#}°C" : "unavailable")}, and processor load {cpuUsage:0.#}% under power plan '{hw.ActivePowerPlan}'.";
-        var networkIssue = hw.Network == null ||
-            !hw.Network.HasActiveAdapter ||
-            !hw.Network.HasIpv4Address ||
-            !hw.Network.HasDefaultGateway ||
-            !hw.Network.HasDnsServers ||
-            !hw.Network.DnsResolutionSucceeded ||
-            (hw.Network.PacketLossPercent ?? 0) >= 5 ||
-            (hw.Network.PingLatencyMs ?? 0) >= 120 ||
-            (hw.Network.IsWifi && hw.Network.WifiSignalStrength is > 0 and <= 45);
-        var storageIssue = smartFailing || maxDiskUsage >= 80;
+        var networkIssue = NetworkEvidence.HasConnectivityWarning(hw.Network);
+        var storageEval = StorageVolumePolicy.Evaluate(hw);
+        var storageIssue = smartFailing || storageEval.IsElevated;
         var validRamUsage = MemoryPressureRules.IsValidUsage(ramUsage);
         var responsivenessIssue = cpuUsage >= CpuLoadThresholds.Responsiveness ||
-            (validRamUsage && ramUsage >= MemoryPressureRules.ResponsivenessUsagePercent) || maxDiskUsage >= 80;
-        var startupIssue = maxDiskUsage >= 80 || cpuUsage >= CpuLoadThresholds.Startup;
+            (validRamUsage && ramUsage >= MemoryPressureRules.ResponsivenessUsagePercent) || storageEval.IsElevated;
+        var startupIssue = storageEval.IsElevated || cpuUsage >= CpuLoadThresholds.Startup;
         var batteryIssue = hw.Battery?.HasBattery == true &&
             !hw.Battery.IsCharging &&
             hw.Battery.EstimatedChargeRemaining <= 20;
@@ -1072,14 +1078,19 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
 
         if (Include("storage", "startup"))
         {
+            var storageEval = StorageVolumePolicy.Evaluate(hw);
             var hasUsage = (hw.AllDisks.Any() || hw.StorageDrives.Any(d => d.UsagePercent.HasValue)) &&
-                double.IsFinite(maxDiskUsage) && maxDiskUsage is >= 0 and <= 100;
+                double.IsFinite(storageEval.EffectiveUsagePercent) && storageEval.EffectiveUsagePercent is >= 0 and <= 100;
+            var volumeLabel = storageEval.TriggerVolume?.Drive?.TrimEnd('\\');
+            var volumeContext = !string.IsNullOrWhiteSpace(volumeLabel) && storageEval.FreeGb.HasValue
+                ? $"Volume {volumeLabel} ({storageEval.FreeGb:0.#} GB free of {storageEval.TriggerVolume!.TotalGb:0.#} GB). "
+                : string.Empty;
             proof.Add(new AutomaticDiagnosisProof
             {
                 MetricId = "storage_usage", Label = "Storage space",
-                Value = hasUsage ? $"{maxDiskUsage:0.#}% used" : "Unavailable",
-                Status = !hasUsage ? "unknown" : maxDiskUsage >= 80 ? "high" : "normal",
-                Meaning = "Space used by Windows and saved files. This does not measure drive health."
+                Value = hasUsage ? $"{storageEval.EffectiveUsagePercent:0.#}% used" : "Unavailable",
+                Status = !hasUsage ? "unknown" : storageEval.IsElevated ? "high" : "normal",
+                Meaning = $"{volumeContext}Space used by Windows and saved files. This does not measure drive health."
             });
             proof.Add(new AutomaticDiagnosisProof
             {

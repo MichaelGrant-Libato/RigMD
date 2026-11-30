@@ -27,7 +27,7 @@ import { buttonTap, cardFadeUp, cardTransition, pageFade, pageTransition } from 
 import type { HardwareStats } from '../types/rigmd';
 import { openDeviceManager } from '../services/autonomyService';
 import { saveHardwareProfile } from '../services/profileService';
-import DeviceDetailModal, { HardwareType } from '../components/DeviceDetailModal';
+import DeviceDetailModal, { HardwareType, type StorageView } from '../components/DeviceDetailModal';
 
 interface SystemProfileViewProps {
   stats: HardwareStats | null;
@@ -198,10 +198,12 @@ export default function SystemProfileView({
   ].filter(group => group.items.length > 0);
   
   const [selectedHardwareType, setSelectedHardwareType] = useState<HardwareType | null>(null);
+  const [initialStorageView, setInitialStorageView] = useState<StorageView>('overview');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const closeDeviceDetails = useCallback(() => setIsModalOpen(false), []);
 
-  const handleCardClick = (type: HardwareType) => {
+  const handleCardClick = (type: HardwareType, storageTab: StorageView = 'overview') => {
+    setInitialStorageView(storageTab);
     setSelectedHardwareType(type);
     setIsModalOpen(true);
   };
@@ -318,14 +320,23 @@ export default function SystemProfileView({
                   <h4 className="font-bold">{group.title}</h4>
                   <p className="mt-1 text-xs opacity-90">{group.subtitle}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenDeviceManager}
-                  disabled={isOpeningDeviceManager}
-                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${group.buttonClass}`}
-                >
-                  {isOpeningDeviceManager ? 'Opening...' : 'Open Device Manager'}
-                </button>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCardClick('Storage', 'drivers')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${group.buttonClass}`}
+                  >
+                    Inspect Drivers
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenDeviceManager}
+                    disabled={isOpeningDeviceManager}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${group.buttonClass}`}
+                  >
+                    {isOpeningDeviceManager ? 'Opening...' : 'Open Device Manager'}
+                  </button>
+                </div>
               </div>
               <ul className="mt-3 list-disc space-y-1.5 pl-5 font-medium">
                 {group.items.map((err, index) => (
@@ -519,6 +530,7 @@ export default function SystemProfileView({
         onMemoryCheck={onOpenMemoryCheck}
         hardwareType={selectedHardwareType}
         stats={stats}
+        initialStorageView={initialStorageView}
       />
     </>
   );

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findDiskReading, validReading, formatDiskRate, formatStorageCapacity, storageCapacitySummary, storageUsagePercent } from '../src/lib/storageTelemetry.ts';
+import { findDiskReading, validReading, formatDiskRate, formatStorageCapacity, storageCapacitySummary, storageReviewStatus, storageUsagePercent } from '../src/lib/storageTelemetry.ts';
 
 test('matches physical disk IDs rather than array positions or prefixes', () => {
   const readings = [{ DeviceId: '10 D:', value: 90 }, { DeviceId: '1 C:', value: 12 }];
@@ -36,4 +36,27 @@ test('missing and invalid readings stay unavailable; measured zero remains valid
   assert.equal(formatDiskRate(null), 'Not available');
   assert.equal(formatDiskRate(0), '0.0 KB/s');
   assert.equal(formatDiskRate(2048), '2.0 MB/s');
+});
+
+test('storageReviewStatus does not flag healthy C: plus a large secondary D: drive with ample free space', () => {
+  assert.equal(storageReviewStatus({
+    all_disks: [
+      { drive: 'C:\\', total_gb: 500, used_gb: 200, usage_percent: 40 },
+      { drive: 'D:\\', total_gb: 2000, used_gb: 1680, usage_percent: 84 },
+    ],
+  }), 'normal');
+
+  assert.equal(storageReviewStatus({
+    all_disks: [
+      { drive: 'C:\\', total_gb: 954, used_gb: 887, usage_percent: 93 },
+      { drive: 'D:\\', total_gb: 1000, used_gb: 200, usage_percent: 20 },
+    ],
+  }), 'high');
+
+  assert.equal(storageReviewStatus({
+    all_disks: [
+      { drive: 'C:\\', total_gb: 500, used_gb: 200, usage_percent: 40 },
+      { drive: 'D:\\', total_gb: 200, used_gb: 190, usage_percent: 95 },
+    ],
+  }), 'high');
 });
