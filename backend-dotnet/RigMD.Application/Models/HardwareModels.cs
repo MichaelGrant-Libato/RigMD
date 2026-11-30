@@ -6,6 +6,7 @@ public class CpuStatsDto
     public string UsageSource { get; set; } = "Unavailable";
     public DateTimeOffset? UsageCapturedAtUtc { get; set; }
     public double? UsageWindowSeconds { get; set; }
+    public int? UsageSampleCount { get; set; }
     public string Name { get; set; } = string.Empty;
     public double UsagePercent { get; set; }
     public int Cores { get; set; }
@@ -249,13 +250,23 @@ public class StabilityEventSnapshotDto
     public List<WindowsEventSummaryDto> SystemCrashEvents { get; set; } = new();
 }
 
+public class DiskIoStatsDto
+{
+    public bool? QuerySucceeded { get; set; }
+    public double? ActiveTimePercent { get; set; }
+    public double? AvgQueueLength { get; set; }
+    public string? BusiestDiskName { get; set; }
+}
+
 public class HardwareProfileDto
 {
     public bool? DeviceErrorsAvailable { get; set; }
     public string DeviceName { get; set; } = string.Empty;
+    public string? SystemModel { get; set; }
     public string DeviceType { get; set; } = "Unknown";
     public string OsVersion { get; set; } = string.Empty;
     public string SystemAge { get; set; } = string.Empty;
+    public bool? PendingRebootRequired { get; set; }
     public string ChipsetDriver { get; set; } = string.Empty;
     public string PrimaryStorageType { get; set; } = string.Empty;
     public string ActivePowerPlan { get; set; } = string.Empty;
@@ -273,6 +284,7 @@ public class HardwareProfileDto
     
     public List<StorageDriveDto> StorageDrives { get; set; } = new();
     public List<DiskVolumeDto> AllDisks { get; set; } = new();
+    public DiskIoStatsDto? DiskIo { get; set; }
     
     public ProcessInsightsDto ProcessInsights { get; set; } = new();
     public StabilityEventSnapshotDto StabilityEvents { get; set; } = new();

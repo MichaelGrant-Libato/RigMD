@@ -106,4 +106,33 @@ public static class StorageVolumePolicy
         var freeGb = CalculateFreeGb(volume);
         return freeGb is null or < SecondaryLowFreeSpaceGb;
     }
+
+    public static IReadOnlyList<DriveHealthTarget> BuildDriveHealthTargets(
+        IEnumerable<StorageDriveDto>? drives,
+        bool onlyAtRisk = true) =>
+        (drives ?? Enumerable.Empty<StorageDriveDto>())
+            .Where(drive => drive is not null && drive.DiskIndex >= 0 && drive.SizeGb > 0 && !string.IsNullOrWhiteSpace(drive.Model))
+            .Select(drive => new
+            {
+                Drive = drive,
+                ElevatedVolumes = (drive.Volumes ?? [])
+                    .Where(volume => volume is not null && volume.TotalGb > 0 &&
+                        volume.UsagePercent is >= ElevatedUsagePercent and <= 100 &&
+                        !string.IsNullOrWhiteSpace(volume.Drive))
+                    .Select(volume => volume.Drive)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray(),
+                AllVolumes = (drive.Volumes ?? [])
+                    .Where(volume => volume is not null && !string.IsNullOrWhiteSpace(volume.Drive))
+                    .Select(volume => volume.Drive)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray()
+            })
+            .Where(item => !onlyAtRisk || item.Drive.IsFailingSmart || item.ElevatedVolumes.Length > 0)
+            .Select(item => new DriveHealthTarget(
+                item.Drive.DiskIndex!.Value,
+                item.Drive.Model,
+                item.Drive.SizeGb,
+                onlyAtRisk ? item.ElevatedVolumes : item.AllVolumes))
+            .ToArray();
 }

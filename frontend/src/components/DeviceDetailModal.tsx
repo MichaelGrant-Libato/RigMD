@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { X, Cpu, MemoryStick, HardDrive, Monitor, Wifi, Activity, Battery, Zap } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, isCurrent, latestDeviceSample, measurement, trafficScale, type DeviceFeed, type DeviceSample } from '../lib/deviceTelemetry';
-import { memorySlotSummary } from '../lib/hardwareInventory';
+import { cleanHardwareIdentity, memorySlotSummary } from '../lib/hardwareInventory';
 import { formatTemperature, gpuTemperatureReading, selectedCpuTemperature } from '../lib/temperatureTelemetry';
 import type { HardwareStats } from '../types/rigmd';
 import { AppActivityPanel, BatteryHealthPanel, ConnectionTestPanel, DriveHealthPanel } from './DeviceDiagnosticPanels';
@@ -305,16 +305,20 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
     </>;
   } else if (hardwareType === 'OS' || hardwareType === 'Device') {
     Icon = Activity;
-    title = hardwareType === 'OS' ? 'Windows' : 'Computer Name';
-    subtitle = text(hardwareType === 'OS' ? stats.os_version : stats.device_name);
+    title = hardwareType === 'OS' ? 'Windows' : 'Device & Computer Name';
+    subtitle = text(hardwareType === 'OS' ? stats.os_version : stats.system_model || stats.device_name);
     content = <Details>
       <Field label="Computer name" value={text(stats.device_name)} />
+      {hardwareType === 'Device' && <Field label="Device model" value={cleanHardwareIdentity(stats.system_model)} />}
       <Field label="Windows edition and build" value={text(stats.os_version)} />
       <Field label="Architecture" value={text(stats.os_architecture)} />
       <Field label="Device type" value={text(stats.device_type)} />
       <Field label="Uptime" value={duration(latest?.uptimeSeconds)} />
       <Field label="Active displays" value={formatMeasurement(stats.connected_displays)} />
-      {hardwareType === 'Device' && <Field label="Motherboard" value={text(stats.chipset_driver)} />}
+      {stats.pending_reboot_required != null && (
+        <Field label="Pending Windows restart" value={stats.pending_reboot_required ? 'Yes — restart recommended' : 'No'} />
+      )}
+      {hardwareType === 'Device' && <Field label="Motherboard" value={cleanHardwareIdentity(stats.chipset_driver)} />}
     </Details>;
   } else if (hardwareType === 'Battery' || hardwareType === 'Power') {
     Icon = hardwareType === 'Battery' ? Battery : Zap;

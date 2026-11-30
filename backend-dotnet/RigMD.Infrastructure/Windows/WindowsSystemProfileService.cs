@@ -113,12 +113,15 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
         var deviceErrors = GetDeviceErrors(out var deviceErrorsAvailable);
 
         var displayCount = _displayProvider.GetConnectedDisplays();
+        var ramStats = _memoryProvider.GetMemoryStats();
         var profile = new HardwareProfileDto
         {
             DeviceName = _osProvider.GetDeviceName(),
+            SystemModel = _osProvider.GetSystemModel(),
             DeviceType = deviceType,
             OsVersion = _osProvider.GetOsVersion(),
             SystemAge = _osProvider.GetSystemAge(),
+            PendingRebootRequired = diagnostic ? _osProvider.IsPendingReboot() : null,
             ChipsetDriver = _motherboardProvider.GetChipsetDriver(),
             PrimaryStorageType = _storageProvider.GetPrimaryStorageType(),
             ActivePowerPlan = _powerProvider.GetActivePowerPlan(),
@@ -135,14 +138,22 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
             
             StorageDrives = storageDrives,
             AllDisks = allDisks,
+            DiskIo = diagnostic ? _storageProvider.GetDiskIoStats() : null,
             
             ProcessInsights = _processProvider.GetProcessInsights(),
             StabilityEvents = diagnostic ? GetStabilityEvents() : new(),
-            Ram = _memoryProvider.GetMemoryStats(),
+            Ram = ramStats,
             Presence = presence
         };
         // Long inventory/network queries must not publish an earlier activity reading as current.
-        _cpuProvider.RefreshActivity(cpuStats);
+        if (diagnostic)
+        {
+            _cpuProvider.RefreshSustainedActivity(cpuStats, ramStats);
+        }
+        else
+        {
+            _cpuProvider.RefreshActivity(cpuStats);
+        }
         return profile;
     }
 

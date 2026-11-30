@@ -32,10 +32,12 @@ public class HardwareController : ControllerBase
             return Ok(new
             {
                 device_name = profile.DeviceName,
+                system_model = profile.SystemModel,
                 inventory_captured_at_utc = DateTimeOffset.UtcNow,
                 os_architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
                 os_version = profile.OsVersion,
                 system_age = profile.SystemAge,
+                pending_reboot_required = profile.PendingRebootRequired,
                 chipset_driver = profile.ChipsetDriver,
                 storage_type = profile.PrimaryStorageType,
                 storage_drives = profile.StorageDrives.Select(d => new
@@ -69,6 +71,7 @@ public class HardwareController : ControllerBase
                     usage_source = profile.Cpu.UsageSource,
                     usage_captured_at_utc = profile.Cpu.UsageCapturedAtUtc,
                     usage_window_seconds = profile.Cpu.UsageWindowSeconds,
+                    usage_sample_count = profile.Cpu.UsageSampleCount,
                     usage_percent = profile.Cpu.UsageAvailable != false && double.IsFinite(profile.Cpu.UsagePercent) && profile.Cpu.UsagePercent is >= 0 and <= 100
                         ? (double?)profile.Cpu.UsagePercent : null,
                     cores = Positive(profile.Cpu.Cores),
@@ -118,6 +121,13 @@ public class HardwareController : ControllerBase
                 device_type = profile.DeviceType,
                 active_power_plan = profile.ActivePowerPlan,
                 connected_displays = profile.ConnectedDisplays,
+                disk_io = profile.DiskIo != null ? new
+                {
+                    query_succeeded = profile.DiskIo.QuerySucceeded,
+                    active_time_percent = profile.DiskIo.ActiveTimePercent,
+                    avg_queue_length = profile.DiskIo.AvgQueueLength,
+                    busiest_disk = profile.DiskIo.BusiestDiskName
+                } : null,
                 volume_space = volumeTotal > 0 ? new { free_gb = volumeTotal - volumeUsed, usage_percent = 100 * volumeUsed / volumeTotal } : null,
                 battery = profile.Battery is { HasBattery: true } ? new
                 {

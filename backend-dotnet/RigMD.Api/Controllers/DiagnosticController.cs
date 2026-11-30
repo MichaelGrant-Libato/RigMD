@@ -258,6 +258,16 @@ public class DiagnosticController : ControllerBase
                     resolution_proof =
                         Array.Empty<object>(),
 
+                    drive_health_targets = StorageVolumePolicy
+                        .BuildDriveHealthTargets(hardware.StorageDrives, onlyAtRisk: false)
+                        .Select(target => new
+                        {
+                            number = target.Number,
+                            model = target.Model,
+                            size_gb = target.SizeGb,
+                            volumes = target.Volumes
+                        }),
+
                     created_at =
                         DateTime.UtcNow
                             .ToString("o")

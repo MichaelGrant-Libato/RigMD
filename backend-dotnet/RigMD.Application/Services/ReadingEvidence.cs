@@ -8,8 +8,8 @@ internal static class ReadingEvidence
     public const string RuleVersion = "windows-review-v2";
     public static string Kind(string metric, string status) => status == "unknown" ? "unavailable"
         : metric is "application_crash_history" or "system_crash_history" ? "event_log"
-        : metric.StartsWith("device_error_", StringComparison.Ordinal) || metric is "graphics_devices" or "display_count" or "storage_health" or "cpu_throttling" or "memory_app_warning" ? "reported_status"
-        : metric is "cpu_usage" or "memory_usage" or "storage_usage" or "cpu_temperature" or "gpu_temperature" or "battery_charge" || metric.StartsWith("network_", StringComparison.Ordinal) ? "measurement"
+        : metric.StartsWith("device_error_", StringComparison.Ordinal) || metric is "graphics_devices" or "display_count" or "storage_health" or "cpu_throttling" or "cpu_clock_throttle" or "os_pending_reboot" or "memory_app_warning" ? "reported_status"
+        : metric is "cpu_usage" or "memory_usage" or "memory_commit" or "storage_usage" or "disk_io_activity" or "cpu_temperature" or "gpu_temperature" or "battery_charge" || metric.StartsWith("network_", StringComparison.Ordinal) ? "measurement"
         : "context";
 
     public static string Coverage(IReadOnlyList<AutomaticDiagnosisProof> proof)

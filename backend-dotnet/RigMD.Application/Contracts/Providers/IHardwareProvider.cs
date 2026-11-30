@@ -7,6 +7,7 @@ public interface ICpuProvider
     CpuStatsDto GetCpuStats();
     CpuStatsDto GetCpuInventory() => GetCpuStats();
     void RefreshActivity(CpuStatsDto cpu) { }
+    void RefreshSustainedActivity(CpuStatsDto cpu, MemoryStatsDto? ram = null) => RefreshActivity(cpu);
 }
 
 public interface IGpuProvider
@@ -24,6 +25,8 @@ public interface IOperatingSystemProvider
     string GetDeviceName();
     string GetOsVersion();
     string GetSystemAge();
+    string? GetSystemModel() => null;
+    bool? IsPendingReboot() => null;
 }
 
 public interface IStorageProvider
@@ -31,6 +34,7 @@ public interface IStorageProvider
     string GetPrimaryStorageType();
     List<StorageDriveDto> GetStorageDrives();
     List<DiskVolumeDto> GetAllDisks();
+    DiskIoStatsDto? GetDiskIoStats() => null;
 }
 
 public interface IMotherboardProvider

@@ -607,8 +607,23 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         var storageEval = StorageVolumePolicy.Evaluate(hw);
         var storageIssue = smartFailing || storageEval.IsElevated;
         var validRamUsage = MemoryPressureRules.IsValidUsage(ramUsage);
+        var diskIoBottleneck = PerformanceBottleneckPolicy.IsDiskIoBottleneck(hw.DiskIo);
+        var clockThrottled = PerformanceBottleneckPolicy.IsClockThrottled(hw.Cpu);
+        var commitExhausted = PerformanceBottleneckPolicy.IsCommitExhausted(hw.Ram);
+        var pendingReboot = hw.PendingRebootRequired == true;
         var responsivenessIssue = cpuUsage >= CpuLoadThresholds.Responsiveness ||
-            (validRamUsage && ramUsage >= MemoryPressureRules.ResponsivenessUsagePercent) || storageEval.IsElevated;
+            (validRamUsage && ramUsage >= MemoryPressureRules.ResponsivenessUsagePercent) ||
+            storageEval.IsElevated ||
+            diskIoBottleneck ||
+            clockThrottled ||
+            commitExhausted ||
+            pendingReboot;
+        var bottleneckNotes = new List<string>();
+        if (diskIoBottleneck) bottleneckNotes.Add($"sustained disk I/O contention ({hw.DiskIo?.ActiveTimePercent:0.#}% active, queue {hw.DiskIo?.AvgQueueLength:0.1})");
+        if (clockThrottled) bottleneckNotes.Add($"processor clock throttling ({hw.Cpu.FrequencyMhz:0} MHz vs {hw.Cpu.MaxFrequencyMhz:0} MHz max under '{hw.ActivePowerPlan}')");
+        if (commitExhausted) bottleneckNotes.Add($"virtual memory commit pressure ({PerformanceBottleneckPolicy.GetCommitUsagePercent(hw.Ram):0.#}%)");
+        if (pendingReboot) bottleneckNotes.Add("a pending Windows restart");
+        var bottleneckSuffix = bottleneckNotes.Count > 0 ? " Bottlenecks detected: " + string.Join("; ", bottleneckNotes) + "." : string.Empty;
         var startupIssue = storageEval.IsElevated || cpuUsage >= CpuLoadThresholds.Startup;
         var batteryIssue = hw.Battery?.HasBattery == true &&
             !hw.Battery.IsCharging &&
@@ -635,18 +650,18 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             {
                 ComponentStatus = ComponentStatus.Present,
                 TargetScope = targetScopeLabels,
-                PrimaryResult = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}%.",
+                PrimaryResult = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}%.{bottleneckSuffix}",
                 DiagnosedCategory = "OS performance degradation",
                 ActionCategory = "Maintain",
-                ConfidenceLabel = ramUsage >= 65 || cpuUsage >= 55 ? "High" : "Medium",
-                Explanation = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType}.",
-                RecommendedNextStep = "Run the guided inspection below to check active CPU, memory, and storage workloads and preview safe cache cleanup.",
+                ConfidenceLabel = ramUsage >= 65 || cpuUsage >= 55 || diskIoBottleneck || clockThrottled || commitExhausted ? "High" : "Medium",
+                Explanation = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType}.{bottleneckSuffix}",
+                RecommendedNextStep = "Review active CPU, memory, and disk workloads, power/cooling settings, and any pending Windows restarts before choosing an action.",
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
                 {
                     Target = "task_manager",
                     Label = "Task Manager - Processes",
-                    Description = "Inspect active background processes and system resource usage."
+                    Description = "Inspect active background processes, disk contention, and system resource usage."
                 }
             },
             "slow-boot" when !startupIssue => BuildScenarioHealthyDiagnosis(
@@ -1023,6 +1038,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             var loadThreshold = scenarioId is "slow-system" or "stuttering-freezing" ? CpuLoadThresholds.Responsiveness
                 : scenarioId == "slow-boot" ? CpuLoadThresholds.Startup
                 : scenarioId == "blue-screen-crash" ? CpuLoadThresholds.SystemStabilityRisk : CpuLoadThresholds.Elevated;
+            var sampleNote = hw.Cpu.UsageSampleCount is > 1 ? $" ({hw.Cpu.UsageSampleCount}-sample burst)" : string.Empty;
             proof.Add(new AutomaticDiagnosisProof
             {
                 MetricId = "cpu_usage", Label = "Processor (CPU)",
@@ -1032,7 +1048,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     mode == "component" && selectedComponents.Contains("thermal") && !selectedComponents.Contains("cpu")
                     ? "info" : cpuUsage >= loadThreshold ? "high" : "normal",
                 Meaning = staleLoad ? "The processor activity sample is too old or has an invalid time. Recheck for a fresh measurement."
-                    : $"Processor activity measured for {hw.Cpu.Name}. Workload does not measure temperature. Activity source: {hw.Cpu.UsageSource}."
+                    : $"Processor activity measured for {hw.Cpu.Name}{sampleNote}. Workload does not measure temperature. Activity source: {hw.Cpu.UsageSource}."
             });
             var validTemp = cpuTemp.HasValue && double.IsFinite(cpuTemp.Value) && cpuTemp.Value is > 0 and <= 125;
             proof.Add(new AutomaticDiagnosisProof
@@ -1049,6 +1065,13 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     MetricId = "cpu_throttling", Label = "Heat-related slowdown report",
                     Value = "Reported", Status = "high",
                     Meaning = "A heat-related slowdown was reported independently of the temperature reading."
+                });
+            if (PerformanceBottleneckPolicy.IsClockThrottled(hw.Cpu))
+                proof.Add(new AutomaticDiagnosisProof
+                {
+                    MetricId = "cpu_clock_throttle", Label = "Processor clock throttle",
+                    Value = $"{hw.Cpu.FrequencyMhz:0} / {hw.Cpu.MaxFrequencyMhz:0} MHz", Status = "high",
+                    Meaning = $"Processor frequency ({hw.Cpu.FrequencyMhz:0} MHz) is running below 55% of its rated speed ({hw.Cpu.MaxFrequencyMhz:0} MHz) under load on power plan '{hw.ActivePowerPlan}'."
                 });
         }
 
@@ -1073,6 +1096,15 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 {
                     MetricId = "memory_app_warning", Label = "Application memory warning", Value = hw.ProcessInsights.MemoryLeakWarning,
                     Status = "high", Meaning = "The process inspection reported unusual application memory behavior."
+                });
+            var commitPct = PerformanceBottleneckPolicy.GetCommitUsagePercent(hw.Ram);
+            if (commitPct.HasValue && commitPct.Value >= PerformanceBottleneckPolicy.CommitExhaustionPercent)
+                proof.Add(new AutomaticDiagnosisProof
+                {
+                    MetricId = "memory_commit", Label = "Virtual memory commit",
+                    Value = $"{commitPct.Value:0.#}% ({hw.Ram.CommittedGb:0.1} / {hw.Ram.CommitLimitGb:0.1} GB)",
+                    Status = "high",
+                    Meaning = "Windows total committed memory (RAM plus page file) is near exhaustion, which can stall or crash open apps."
                 });
         }
 
@@ -1102,6 +1134,23 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 Status = smartFailing ? "high" : hw.StorageDrives.Count > 0 ? "info" : "unknown",
                 Meaning = "Absence of a reported warning is not a comprehensive drive-health test."
             });
+            if (hw.DiskIo?.QuerySucceeded == true &&
+                (scenarioId is "slow-system" or "stuttering-freezing" || PerformanceBottleneckPolicy.IsDiskIoBottleneck(hw.DiskIo)))
+            {
+                var diskIoBottleneck = PerformanceBottleneckPolicy.IsDiskIoBottleneck(hw.DiskIo);
+                var activePct = Math.Clamp(hw.DiskIo.ActiveTimePercent ?? 0, 0, 100);
+                var queue = hw.DiskIo.AvgQueueLength ?? 0;
+                proof.Add(new AutomaticDiagnosisProof
+                {
+                    MetricId = "disk_io_activity",
+                    Label = "Disk I/O activity",
+                    Value = $"{activePct:0.#}% active (queue {queue:0.1})",
+                    Status = diskIoBottleneck ? "high" : "normal",
+                    Meaning = diskIoBottleneck
+                        ? $"Physical drive busy time ({activePct:0.#}%) and request queue ({queue:0.1}) indicate sustained storage contention slowing responsiveness."
+                        : "Physical drive read/write activity is not saturated (separate from file storage space)."
+                });
+            }
         }
 
         if (Include("gpu", "display", "drivers", "peripherals", "audio", "thermal"))
@@ -1194,6 +1243,19 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     : $"AC Power ({hw.ActivePowerPlan})",
                 Status = "info",
                 Meaning = $"{hw.OsVersion} on {hw.DeviceName} ({hw.DeviceType})."
+            });
+        }
+
+        if ((Include("os", "startup", "drivers") || scenarioId is "slow-system" or "stuttering-freezing" or "slow-boot") &&
+            hw.PendingRebootRequired == true)
+        {
+            proof.Add(new AutomaticDiagnosisProof
+            {
+                MetricId = "os_pending_reboot",
+                Label = "Pending Windows restart",
+                Value = "Restart pending",
+                Status = "elevated",
+                Meaning = "Windows has pending updates or system changes waiting for a restart, which can affect responsiveness and block installations."
             });
         }
 

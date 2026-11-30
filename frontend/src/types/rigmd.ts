@@ -210,8 +210,10 @@ export interface GpuAdapterReading {
 
 export interface HardwareStats {
   device_name: string;
+  system_model?: string | null;
   inventory_captured_at_utc?: string;
   os_architecture?: string;
+  pending_reboot_required?: boolean | null;
   volume_space?: { free_gb: number; usage_percent: number } | null;
   device_type?: string;
   active_power_plan?: string;
@@ -295,6 +297,7 @@ export interface HardwareStats {
     usage_source?: string;
     usage_captured_at_utc?: string | null;
     usage_window_seconds?: number | null;
+    usage_sample_count?: number | null;
     cores: number | null;
     threads: number | null;
     frequency_mhz: number;

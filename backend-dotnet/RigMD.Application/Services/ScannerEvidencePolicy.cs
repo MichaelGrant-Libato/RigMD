@@ -110,6 +110,7 @@ internal static class ScannerEvidencePolicy
                 "Network issue" => "Review adapter, address, route and address-lookup results separately. Check the affected service too; a failed ICMP probe alone does not confirm an internet outage.",
                 "Low battery charge" => "Connect a suitable power supply if needed. To investigate wear or rapid drain, review a Windows battery report and measurements over time; charge alone cannot establish either.",
                 "Application crash history requires review" or "System crash or stop error requires review" => "Review matching records, times, affected apps and stop codes in Reliability Monitor. A historical record is not a confirmed cause or an ongoing fault; an unchanged old event cannot verify a repair.",
+                "OS performance degradation" => "Review heavy background processes, active disk I/O contention, processor power limits, and any pending Windows restarts before choosing an action.",
                 _ => "Review each highlighted reading before choosing an action."
             };
         if (warnings.Length > 1) next += " Review the other highlighted readings too; an action for one warning may not address the others.";
@@ -139,9 +140,10 @@ internal static class ScannerEvidencePolicy
         if (Has("system_crash_history")) return "System crash or stop error requires review";
         if (scenario == "app-crashes") return "Application stability risk needs review";
         if (scenario == "blue-screen-crash") return "System crash or stop error requires review";
-        if (Has("memory_usage") || Has("memory_app_warning")) return "High Memory Pressure";
+        if (Has("memory_usage") || Has("memory_app_warning") || Has("memory_commit")) return "High Memory Pressure";
         if (Has("cpu_usage")) return "Elevated CPU Utilization";
         if (Has("storage_usage")) return "Elevated Storage Utilization";
+        if (Has("disk_io_activity") || Has("cpu_clock_throttle") || Has("os_pending_reboot")) return "OS performance degradation";
         if (warnings.Any(p => p.MetricId.StartsWith("network_"))) return "Network issue";
         if (HasAnyDeviceError()) return "Device status warning";
         if (Has("battery_charge")) return "Low battery charge";

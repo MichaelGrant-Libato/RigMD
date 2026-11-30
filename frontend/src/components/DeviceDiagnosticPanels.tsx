@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { apiGet } from '../lib/api';
 import { getApiErrorMessage } from '../lib/apiErrorMessage';
 import { formatMeasurement, measurement } from '../lib/deviceTelemetry';
+import { selectBuiltInToolsForCheck, type BuiltInToolTargetInput } from '../lib/builtInToolsSelection';
 
 function DiagnosticPanel<T>({ title, path, button, description, children }: {
   title: string;
@@ -265,4 +266,52 @@ export function RecentChangesPanel({ sessionId }: { sessionId: string }) {
         ? 'The Windows activity sources were unavailable.' : 'The sources that responded returned no matching events.'}</p>}
     </>}
   </DiagnosticPanel>;
+}
+
+export function CheckBuiltInToolsSection({ report, onMemoryCheck }: {
+  report: BuiltInToolTargetInput | null | undefined;
+  onMemoryCheck?: () => void;
+}) {
+  const selected = selectBuiltInToolsForCheck(report);
+  const hasAny = Boolean(
+    selected.appActivityMetric ||
+    selected.showConnectionTest ||
+    selected.showBootHistory ||
+    selected.showBatteryHealth ||
+    selected.showCrashRecords ||
+    selected.driveTargets.length > 0,
+  );
+  if (!hasAny) return null;
+
+  return (
+    <section aria-label="Built-in RigMD tools" className="space-y-3 rounded-xl border border-cyan-500/20 bg-cyan-500/[0.03] p-4">
+      <div>
+        <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+          Built-in RigMD deeper checks
+        </h4>
+        <p className="mt-1 text-xs leading-relaxed text-slate-400">
+          Run deeper Windows inspections directly inside RigMD for the areas included in this check.
+        </p>
+      </div>
+      <div className="space-y-3">
+        {selected.appActivityMetric && (
+          <AppActivityPanel metric={selected.appActivityMetric} onMemoryCheck={onMemoryCheck} />
+        )}
+        {selected.showConnectionTest && <ConnectionTestPanel />}
+        {selected.showBootHistory && <BootHistoryPanel />}
+        {selected.showBatteryHealth && <BatteryHealthPanel />}
+        {selected.showCrashRecords && report?.session_id && (
+          <RecordedCrashEventsPanel sessionId={report.session_id} />
+        )}
+        {selected.driveTargets.map(drive => (
+          <DriveHealthPanel
+            key={`${drive.number}-${drive.model}`}
+            number={drive.number}
+            model={drive.model}
+            volumes={drive.volumes}
+          />
+        ))}
+      </div>
+    </section>
+  );
 }

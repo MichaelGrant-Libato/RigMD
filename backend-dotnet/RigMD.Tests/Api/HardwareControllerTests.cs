@@ -131,6 +131,31 @@ public class HardwareControllerTests
         }
     }
 
+    [Fact]
+    public void LiveHardware_ExposesSystemModelPendingRebootSampleCountAndDiskIo()
+    {
+        var profile = new HardwareProfileDto
+        {
+            DeviceName = "WORKSTATION",
+            SystemModel = "LENOVO ThinkPad X1 Carbon",
+            PendingRebootRequired = true,
+            Cpu = new() { Name = "CPU", UsageAvailable = true, UsagePercent = 25, UsageSampleCount = 3 },
+            DiskIo = new() { QuerySucceeded = true, ActiveTimePercent = 65.5, AvgQueueLength = 1.2, BusiestDiskName = "0 C:" }
+        };
+
+        var result = Assert.IsType<OkObjectResult>(new HardwareController(new StubProfileService(profile)).GetLiveHardware());
+        var root = JsonSerializer.SerializeToElement(result.Value);
+
+        Assert.Equal("LENOVO ThinkPad X1 Carbon", root.GetProperty("system_model").GetString());
+        Assert.True(root.GetProperty("pending_reboot_required").GetBoolean());
+        Assert.Equal(3, root.GetProperty("cpu").GetProperty("usage_sample_count").GetInt32());
+        var diskIo = root.GetProperty("disk_io");
+        Assert.True(diskIo.GetProperty("query_succeeded").GetBoolean());
+        Assert.Equal(65.5, diskIo.GetProperty("active_time_percent").GetDouble());
+        Assert.Equal(1.2, diskIo.GetProperty("avg_queue_length").GetDouble());
+        Assert.Equal("0 C:", diskIo.GetProperty("busiest_disk").GetString());
+    }
+
     private sealed class StubProfileService(HardwareProfileDto profile) : IWindowsSystemProfileService
     {
         public HardwareProfileDto GetLiveSystemProfile() => profile;

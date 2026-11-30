@@ -1,10 +1,12 @@
-import { expandDiagnosticReadings, getReadingPresentation, plainDiagnosticText, readingStatusLabel, readingEvidenceLabel, type DiagnosticReading } from '../lib/diagnosticLanguage';
-import { Activity, AlertTriangle, Battery, CheckCircle2, Clock3, Cpu, HardDrive, HelpCircle, Info, MemoryStick, Monitor, Thermometer, Wifi } from 'lucide-react';
+import { useState } from 'react';
+import { expandDiagnosticReadings, getReadingBeginnerHelp, getReadingPresentation, plainDiagnosticText, readingStatusLabel, readingEvidenceLabel, type DiagnosticReading } from '../lib/diagnosticLanguage';
+import { Activity, AlertTriangle, Battery, CheckCircle2, ChevronDown, Clock3, Cpu, HardDrive, HelpCircle, Info, MemoryStick, Monitor, Thermometer, Wifi } from 'lucide-react';
 import { readingPercent, readingTone } from '../lib/diagnosticReadingVisuals';
 
 export default function DiagnosticReadings({ readings, title = 'What the check found' }: {
   readings?: DiagnosticReading[]; title?: string; technicalDetails?: boolean;
 }) {
+  const [openHelp, setOpenHelp] = useState<Record<string, boolean>>({});
   if (!readings?.length) return null;
   const expanded = expandDiagnosticReadings(readings);
   const attention = expanded.filter(r => readingTone(getReadingPresentation(r).status) === 'attention').length;
@@ -36,13 +38,36 @@ export default function DiagnosticReadings({ readings, title = 'What the check f
           : id.startsWith('storage') ? HardDrive : id.startsWith('graphics') || id.startsWith('gpu') ? Monitor
             : id.startsWith('network') ? Wifi : id.startsWith('battery') ? Battery : Activity;
         const percent = readingPercent(reading);
-        return <li key={`${reading.label}-${index}`} className="grid min-w-0 grid-cols-[24px_minmax(0,1fr)] gap-3 py-4 [overflow-wrap:anywhere] sm:grid-cols-[28px_minmax(0,1fr)_minmax(140px,220px)] sm:gap-4">
+        const rowKey = `${reading.metric_id ?? reading.label ?? 'reading'}-${index}`;
+        const beginnerHelp = getReadingBeginnerHelp(reading);
+        const isHelpOpen = Boolean(openHelp[rowKey]);
+        return <li key={rowKey} className="grid min-w-0 grid-cols-[24px_minmax(0,1fr)] gap-3 py-4 [overflow-wrap:anywhere] sm:grid-cols-[28px_minmax(0,1fr)_minmax(140px,220px)] sm:gap-4">
           <Icon size={19} className={`mt-0.5 ${tone.text}`} aria-hidden="true" />
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-100">{view.label}</p>
             <p className="mt-1 text-[11px] text-slate-500">{readingEvidenceLabel(reading)}</p>
             {view.meaning && <p className="mt-1 text-xs leading-relaxed text-slate-400">{view.meaning}</p>}
             {reading.meaning && /back.?up|save your work|unsaved|data loss/i.test(reading.meaning) && plainDiagnosticText(reading.meaning) !== view.meaning && <p className="mt-1 text-xs leading-relaxed text-amber-200">{plainDiagnosticText(reading.meaning)}</p>}
+            {beginnerHelp && (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  aria-expanded={isHelpOpen}
+                  onClick={() => setOpenHelp(prev => ({ ...prev, [rowKey]: !prev[rowKey] }))}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 transition hover:text-cyan-200"
+                >
+                  <HelpCircle size={12} aria-hidden="true" />
+                  <span>{isHelpOpen ? 'Hide plain-English guide' : 'What does this mean?'}</span>
+                  <ChevronDown size={12} aria-hidden="true" className={`transition-transform ${isHelpOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {isHelpOpen && (
+                  <div className="mt-2 space-y-1 rounded-lg border border-cyan-500/20 bg-cyan-500/[0.04] p-3 text-xs leading-relaxed text-slate-300">
+                    <p><strong className="font-semibold text-slate-100">In plain English:</strong> {beginnerHelp.summary}</p>
+                    <p><strong className="font-semibold text-slate-100">Why it matters:</strong> {beginnerHelp.whyItMatters}</p>
+                  </div>
+                )}
+              </div>
+            )}
             {!commonTime && reading.captured_at && Number.isFinite(Date.parse(reading.captured_at)) && <p className="mt-2 inline-flex items-center gap-1 text-[11px] text-slate-500"><Clock3 size={11} />Recorded {new Date(reading.captured_at).toLocaleString()}</p>}
           </div>
           <div className="col-start-2 min-w-0 sm:col-start-3 sm:row-start-auto sm:text-right">

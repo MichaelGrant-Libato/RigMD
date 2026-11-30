@@ -943,17 +943,7 @@ public class DiagnosticSessionRepository : IDiagnosticSessionRepository
         try
         {
             var drives = JsonSerializer.Deserialize<List<StorageDriveDto>>(json) ?? [];
-            return drives.Where(drive => drive is not null && drive.DiskIndex >= 0 && drive.SizeGb > 0 && !string.IsNullOrWhiteSpace(drive.Model))
-                .Select(drive => new
-                {
-                    Drive = drive,
-                    Volumes = (drive.Volumes ?? []).Where(volume => volume is not null && volume.TotalGb > 0 &&
-                        volume.UsagePercent is >= 80 and <= 100 && !string.IsNullOrWhiteSpace(volume.Drive))
-                        .Select(volume => volume.Drive).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
-                })
-                .Where(item => item.Drive.IsFailingSmart || item.Volumes.Length > 0)
-                .Select(item => new DriveHealthTarget(item.Drive.DiskIndex!.Value, item.Drive.Model, item.Drive.SizeGb, item.Volumes))
-                .ToArray();
+            return RigMD.Application.Services.StorageVolumePolicy.BuildDriveHealthTargets(drives, onlyAtRisk: true);
         }
         catch (JsonException) { return Array.Empty<DriveHealthTarget>(); }
     }

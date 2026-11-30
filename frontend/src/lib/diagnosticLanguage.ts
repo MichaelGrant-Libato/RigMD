@@ -208,7 +208,7 @@ export function readingStatusLabel(reading: DiagnosticReading) {
   const status = getReadingPresentation(reading).status ?? '';
   if (status === 'normal' && (/^(application|system)_crash_history$/.test(reading.metric_id ?? '') || /crash.*(?:records|events)/i.test(reading.label ?? '')))
     return 'No matching records in this period';
-  if (status === 'normal' && ['cpu_usage', 'memory_usage', 'storage_usage', 'cpu_temperature', 'gpu_temperature'].includes(reading.metric_id ?? ''))
+  if (status === 'normal' && ['cpu_usage', 'memory_usage', 'storage_usage', 'cpu_temperature', 'gpu_temperature', 'disk_io_activity'].includes(reading.metric_id ?? ''))
     return 'Below the review threshold';
   return friendlyReadingStatus(status);
 }
@@ -218,9 +218,13 @@ export function getReadingPresentation(reading: DiagnosticReading) {
     cpu_usage: ['Processor activity', 'Shows how busy the processor was when sampled. Activity is not a temperature reading.'],
     cpu_temperature: ['Processor temperature', 'A separate processor sensor reading. Missing temperature does not mean cool or overheating.'],
     cpu_throttling: ['Heat-related slowdown report', 'A reported slowdown is separate evidence from processor activity.'],
+    cpu_clock_throttle: ['Processor clock speed throttle', 'Measures whether the processor is stuck well below its normal speed while under load.'],
     memory_usage: ['Working memory', 'Memory used by running apps, not storage used by saved files.'],
+    memory_commit: ['Total allocated memory (commit limit)', 'Shows combined RAM and virtual page-file allocation across Windows and open apps.'],
     storage_usage: ['Storage space', 'Space used by Windows and saved files. This is not a drive-health test.'],
     storage_health: ['Drive-health warnings', 'No reported warning does not guarantee that a drive is healthy.'],
+    disk_io_activity: ['Storage drive busy time', 'Shows how busy the physical storage drive is reading and writing data, separate from free space.'],
+    os_pending_reboot: ['Pending Windows restart', 'Windows has updates or configuration changes waiting for a restart.'],
     graphics_devices: ['Windows device-status check', 'Windows device-error information, limited to the selected device families. This does not verify functional health.'],
     graphics_context: ['Graphics hardware', 'Hardware information only, not a temperature measurement.'],
     gpu_temperature: ['Graphics temperature', 'A separate graphics sensor reading. Missing temperature cannot be rated normal.'],
@@ -362,4 +366,101 @@ function readSnapshotReadings(tool: string, input: unknown): DiagnosticReading[]
       ...(warning ? [{ label: 'Error-record check warning', value: warning, status: 'unknown' }] : [])];
   }
   return [];
+}
+
+export interface ReadingBeginnerHelp {
+  summary: string;
+  whyItMatters: string;
+}
+
+export function getReadingBeginnerHelp(reading: DiagnosticReading): ReadingBeginnerHelp | null {
+  const id = (reading.metric_id ?? '').toLowerCase();
+  const text = `${reading.label ?? ''} ${reading.value ?? ''} ${reading.meaning ?? ''}`.toLowerCase();
+
+  if (id === 'disk_io_activity') {
+    return {
+      summary: 'Shows how busy your drive hardware is actively reading and writing data right now (distinct from how full your folders are).',
+      whyItMatters: 'Even with plenty of free space, a drive near 100% active time or a high queue makes clicking, opening apps, and switching windows freeze or lag.',
+    };
+  }
+  if (id === 'cpu_clock_throttle' || id === 'cpu_throttling') {
+    return {
+      summary: 'Compares your processor clock speed (MHz) against its normal rated maximum while running active work.',
+      whyItMatters: 'When a laptop or desktop locks itself to a very low clock speed due to heat, power limits, or battery-saver firmware, everything feels sluggish even if CPU percentage looks moderate.',
+    };
+  }
+  if (id === 'cpu_usage') {
+    return {
+      summary: 'Measures what share of the processor is actively crunching work across recent sample intervals.',
+      whyItMatters: 'Sustained high usage means open apps or background tasks are competing for processor time. Brief spikes when launching an app are normal; high usage does not mean overheating by itself.',
+    };
+  }
+  if (id === 'cpu_temperature' || id === 'gpu_temperature') {
+    return {
+      summary: 'Reads an internal thermal sensor in degrees Celsius directly from hardware sensors when Windows exposes them.',
+      whyItMatters: 'High sustained heat (often 85°C+) causes components to slow themselves down for safety. An unavailable sensor reading means Windows or the firmware blocked access—not that it is cool.',
+    };
+  }
+  if (id === 'memory_commit') {
+    return {
+      summary: 'Tracks virtual memory (commit charge): physical RAM plus Windows page-file space promised to running apps.',
+      whyItMatters: 'When commit usage approaches 90–100%, new tabs or apps can suddenly crash or freeze even before physical RAM reaches 100%.',
+    };
+  }
+  if (id === 'memory_usage' || id === 'memory_app_warning') {
+    return {
+      summary: 'Working memory (RAM) is short-term workspace used by active apps and browser tabs—completely separate from hard-drive file storage.',
+      whyItMatters: 'Running out of RAM forces Windows to constantly swap data to disk, causing heavy stuttering. Deleting files frees disk space, not RAM.',
+    };
+  }
+  if (id.startsWith('storage_usage')) {
+    return {
+      summary: 'Measures how full a Windows volume (like your C: system drive) is with Windows updates, apps, and saved files.',
+      whyItMatters: 'Windows needs breathing room for temporary files, paging, and updates. An almost-full C: drive (90%+) noticeably slows updates and app installs.',
+    };
+  }
+  if (id === 'storage_health') {
+    return {
+      summary: 'Checks whether Windows or the drive firmware itself is reporting hardware warnings (often via S.M.A.R.T. or Windows Storage Health).',
+      whyItMatters: 'A reported hardware warning signals higher risk of physical failure—back up personal files right away before running heavy repair tools.',
+    };
+  }
+  if (id === 'os_pending_reboot') {
+    return {
+      summary: 'Indicates Windows Update or a driver installer has flagged files waiting to swap on the next restart.',
+      whyItMatters: 'Pending restarts can leave Windows sluggish, stall updates, or prevent updated drivers from taking effect until you restart Windows.',
+    };
+  }
+  if (id.startsWith('network_') || /icmp|dns|https|ping/.test(text)) {
+    if (id === 'network_dns' || /\bdns\b/.test(text)) {
+      return {
+        summary: 'DNS (Domain Name System) works like an internet phonebook that turns website names into server IP addresses.',
+        whyItMatters: 'If Wi-Fi shows connected but websites will not open by name, the issue is often DNS lookup rather than your cable or Wi-Fi signal.',
+      };
+    }
+    return {
+      summary: 'Ping uses small test packets (ICMP) to time responses; HTTPS port 443 checks whether real web connections still get through.',
+      whyItMatters: 'Some campus, office, or hotel firewalls block ping packets (`100%` ping loss) even when normal browsing works cleanly—which is why RigMD also checks HTTPS port 443.',
+    };
+  }
+  if (id.startsWith('device_error_') || id === 'graphics_devices' || /code 28|device manager/.test(text)) {
+    return {
+      summary: 'Windows Device Manager tracks whether every connected hardware part initialized with a working driver (`Code 28` means Windows has not installed a driver yet).',
+      whyItMatters: 'A missing driver (`Code 28`) on an extra controller does not mean hardware is broken—often installing OEM chipset drivers or Windows Optional Updates resolves it.',
+    };
+  }
+  if (id === 'system_crash_history' || id === 'application_crash_history' || /tdr|whea|bugcheck|kernel-power/.test(text)) {
+    return {
+      summary: 'Summarizes recent Windows Event Log crash entries: BugCheck (blue screen), TDR Event 4101 (display driver reset), WHEA (hardware bus/CPU error), or app faults.',
+      whyItMatters: 'An old crash record explains past instability to investigate, but if no new events occur since troubleshooting, the issue may already have stopped.',
+    };
+  }
+  if (id.startsWith('battery_')) {
+    return {
+      summary: 'Reports current battery charge level and charging state right now.',
+      whyItMatters: 'Charge percentage alone cannot measure battery wear or how fast it drains; run RigMD’s built-in Battery Health check to compare full-charge vs. original design capacity.',
+    };
+  }
+
+  return null;
 }

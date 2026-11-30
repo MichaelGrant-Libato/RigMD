@@ -1,3 +1,4 @@
+using RigMD.Application.Models;
 using RigMD.Infrastructure.Windows;
 
 namespace RigMD.Tests.Infrastructure;
@@ -120,5 +121,91 @@ public class LiveUsageSamplingTests
         var sample = WmiMemoryProvider.FromPhysicalBytes(total, available);
         Assert.Equal(valid, sample.UsageAvailable);
         if (valid) Assert.Equal(percent, sample.UsagePercent);
+    }
+
+    [Fact]
+    public void SustainedBurst_SmoothsTransientCpuSpike_AndRetainsSustainedLoad()
+    {
+        // Step sequence producing busy percents of 95%, 10%, 10% (kernel includes idle in Windows GetSystemTimes).
+        var spikeTimeline = new Queue<(ulong Idle, ulong Kernel, ulong User)>(
+        [
+            (0, 0, 0),
+            (5, 80, 20),
+            (95, 175, 25),
+            (185, 270, 30)
+        ]);
+        var ramSamples = new Queue<MemoryStatsDto>(
+        [
+            new() { UsageAvailable = true, TotalGb = 16, UsedGb = 14.4, UsagePercent = 90 },
+            new() { UsageAvailable = true, TotalGb = 16, UsedGb = 6.4, UsagePercent = 40 },
+            new() { UsageAvailable = true, TotalGb = 16, UsedGb = 6.72, UsagePercent = 42 }
+        ]);
+
+        var spikeResult = WmiCpuProvider.SampleSustainedBurst(
+            () => spikeTimeline.Dequeue(),
+            () => ramSamples.Dequeue(),
+            _ => { });
+
+        Assert.Equal(3, spikeResult.SampleCount);
+        Assert.Equal(10, spikeResult.CpuPercent!.Value, 1);
+        Assert.NotNull(spikeResult.RamSample);
+        Assert.Equal(42, spikeResult.RamSample!.UsagePercent);
+        Assert.Equal(6.72, spikeResult.RamSample.UsedGb);
+
+        // Sustained overload across all 3 windows (90%, 88%, 92% -> median = 90%).
+        var sustainedTimeline = new Queue<(ulong Idle, ulong Kernel, ulong User)>(
+        [
+            (0, 0, 0),
+            (10, 80, 20),
+            (22, 162, 38),
+            (30, 240, 60)
+        ]);
+
+        var sustainedResult = WmiCpuProvider.SampleSustainedBurst(
+            () => sustainedTimeline.Dequeue(),
+            null,
+            _ => { });
+
+        Assert.Equal(3, sustainedResult.SampleCount);
+        Assert.Equal(90, sustainedResult.CpuPercent!.Value, 1);
+    }
+
+    [Theory]
+    [InlineData("LENOVO", "21NS0001US", "LENOVO 21NS0001US")]
+    [InlineData("LENOVO", "LENOVO ThinkPad X1 Carbon", "LENOVO ThinkPad X1 Carbon")]
+    [InlineData("System manufacturer", "Default string", null)]
+    [InlineData("To be filled by O.E.M.", "System Product Name", null)]
+    [InlineData(null, "Standard/Auto-Managed", null)]
+    public void HardwareIdentitySanitizer_FiltersPlaceholders_AndAvoidsDuplicateVendor(
+        string? manufacturer,
+        string? model,
+        string? expected)
+    {
+        Assert.Equal(expected, HardwareIdentitySanitizer.CombineVendorAndModel(manufacturer, model));
+    }
+
+    [Fact]
+    public void SelectBusiestDiskIo_IgnoresTotal_ClampsPercent_AndPicksHighestQueue()
+    {
+        var io = WmiStorageProvider.SelectBusiestDiskIo(
+        [
+            ("_Total", 99.0, 5.0),
+            ("1 D:", 12.0, 0.2),
+            ("0 C:", 108.5, 3.45)
+        ]);
+
+        Assert.True(io.QuerySucceeded);
+        Assert.Equal("0 C:", io.BusiestDiskName);
+        Assert.Equal(100.0, io.ActiveTimePercent);
+        Assert.Equal(3.45, io.AvgQueueLength);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void HasPendingRebootFlags_CombinesCbsAndWindowsUpdateFlags(bool cbs, bool wu, bool expected)
+    {
+        Assert.Equal(expected, WmiOperatingSystemProvider.HasPendingRebootFlags(cbs, wu));
     }
 }

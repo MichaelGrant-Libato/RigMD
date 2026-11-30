@@ -16,3 +16,27 @@ export function desktopDisplayCount(count?: number | null): string {
   const reported = positiveCount(count);
   return reported === null ? 'Unavailable' : String(reported);
 }
+
+const HARDWARE_PLACEHOLDERS = new Set([
+  'default string',
+  'to be filled by o.e.m',
+  'system product name',
+  'system manufacturer',
+  'system version',
+  'base board',
+  'not specified',
+  'not applicable',
+  'none',
+  'n/a',
+  'unknown',
+  'unavailable',
+  'standard/auto-managed',
+]);
+
+export function cleanHardwareIdentity(value?: string | null): string {
+  if (!value) return 'Not available';
+  const normalized = value.trim().replace(/\s*\(Auto-Managed\)$/i, '').trim();
+  const key = normalized.replace(/\.+$/, '').toLowerCase();
+  if (!normalized || HARDWARE_PLACEHOLDERS.has(key)) return 'Not available';
+  return normalized;
+}

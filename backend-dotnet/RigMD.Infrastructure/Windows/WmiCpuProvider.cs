@@ -191,6 +191,114 @@ public class WmiCpuProvider : ICpuProvider
 
     public void RefreshActivity(CpuStatsDto cpu) => RefreshUsage(cpu);
 
+    public void RefreshSustainedActivity(CpuStatsDto cpu, MemoryStatsDto? ram = null)
+    {
+        var burst = SampleSustainedBurst(
+            ReadSystemCpuTimes,
+            ram != null ? WmiMemoryProvider.ReadUsage : null,
+            Thread.Sleep);
+
+        if (burst.CpuPercent.HasValue && burst.SampleCount > 0)
+        {
+            cpu.UsageAvailable = true;
+            cpu.UsagePercent = Math.Round(burst.CpuPercent.Value, 1);
+            cpu.UsageSampleCount = burst.SampleCount;
+            cpu.UsageSource = $"Windows processor busy time ({burst.SampleCount}-sample median)";
+            cpu.UsageCapturedAtUtc = DateTimeOffset.UtcNow;
+            cpu.UsageWindowSeconds = Math.Round(Math.Max(burst.WindowSeconds, 0.01), 2);
+        }
+        else
+        {
+            RefreshUsage(cpu);
+        }
+
+        if (ram != null && burst.RamSample?.UsageAvailable == true)
+        {
+            // Preserve static DIMM inventory fields while refreshing live memory percentages atomically.
+            ram.UsageAvailable = true;
+            ram.TotalGb = burst.RamSample.TotalGb;
+            ram.AvailableGb = burst.RamSample.AvailableGb;
+            ram.UsedGb = burst.RamSample.UsedGb;
+            ram.UsagePercent = burst.RamSample.UsagePercent;
+            ram.CommittedGb = burst.RamSample.CommittedGb;
+            ram.CommitLimitGb = burst.RamSample.CommitLimitGb;
+        }
+    }
+
+    internal static (double? CpuPercent, MemoryStatsDto? RamSample, int SampleCount, double WindowSeconds) SampleSustainedBurst(
+        Func<(ulong Idle, ulong Kernel, ulong User)?> readCpuTimes,
+        Func<MemoryStatsDto?>? readMemory,
+        Action<int> waitMs,
+        int sampleCount = 3,
+        int intervalMs = 350)
+    {
+        var cpuSamples = new List<double>(sampleCount);
+        var ramSamples = new List<MemoryStatsDto>(sampleCount);
+        var stopwatch = Stopwatch.StartNew();
+
+        var previous = readCpuTimes();
+        if (!previous.HasValue)
+        {
+            return (null, readMemory?.Invoke(), 0, 0);
+        }
+
+        for (var i = 0; i < sampleCount; i++)
+        {
+            waitMs(intervalMs);
+            var current = readCpuTimes();
+            if (current.HasValue && previous.HasValue)
+            {
+                var busy = CpuUsageSampler.BusyPercent(
+                    previous.Value.Idle,
+                    previous.Value.Kernel,
+                    previous.Value.User,
+                    current.Value.Idle,
+                    current.Value.Kernel,
+                    current.Value.User);
+                if (busy.HasValue)
+                    cpuSamples.Add(busy.Value);
+            }
+            previous = current;
+
+            var ramSample = readMemory?.Invoke();
+            if (ramSample?.UsageAvailable == true &&
+                double.IsFinite(ramSample.UsagePercent) &&
+                ramSample.UsagePercent is >= 0 and <= 100)
+            {
+                ramSamples.Add(ramSample);
+            }
+        }
+
+        stopwatch.Stop();
+        var cpuMedian = ComputeMedian(cpuSamples);
+        var ramMedian = ramSamples.Count > 0
+            ? ramSamples.OrderBy(r => r.UsagePercent).ElementAt(ramSamples.Count / 2)
+            : null;
+        return (cpuMedian, ramMedian, cpuSamples.Count, stopwatch.Elapsed.TotalSeconds);
+    }
+
+    internal static double? ComputeMedian(IReadOnlyList<double> values)
+    {
+        if (values == null || values.Count == 0)
+            return null;
+
+        var sorted = values.Where(double.IsFinite).OrderBy(v => v).ToList();
+        if (sorted.Count == 0)
+            return null;
+
+        var mid = sorted.Count / 2;
+        return sorted.Count % 2 == 1
+            ? sorted[mid]
+            : (sorted[mid - 1] + sorted[mid]) / 2.0;
+    }
+
+    private static (ulong Idle, ulong Kernel, ulong User)? ReadSystemCpuTimes()
+    {
+        if (Environment.ProcessorCount > 64 || !GetSystemTimes(out var idle, out var kernel, out var user))
+            return null;
+        return (idle.Value, kernel.Value, user.Value);
+    }
+
     private static void RefreshUsage(CpuStatsDto dto)
     {
         var sampledUsage = ReadUsagePercent();

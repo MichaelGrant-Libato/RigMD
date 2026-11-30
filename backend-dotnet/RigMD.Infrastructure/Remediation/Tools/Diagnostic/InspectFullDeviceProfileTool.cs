@@ -91,12 +91,15 @@ public class InspectFullDeviceProfileTool : IRigMdAgentTool
         {
             capturedAtUtc = DateTimeOffset.UtcNow,
             deviceName = profile.DeviceName,
+            systemModel = profile.SystemModel,
             deviceType = profile.DeviceType,
             osVersion = profile.OsVersion,
             systemAge = profile.SystemAge,
+            pendingRebootRequired = profile.PendingRebootRequired,
             chipsetDriver = profile.ChipsetDriver,
             activePowerPlan = profile.ActivePowerPlan,
             primaryStorageType = profile.PrimaryStorageType,
+            diskIo = profile.DiskIo,
             hardwarePresence = new
             {
                 hasBattery = presence.HasBattery,

@@ -22,7 +22,7 @@ import { formatTemperature, selectedCpuTemperature, gpuTemperatureReading } from
 import { formatMeasurement, latestDeviceSample, type DeviceFeed } from '../lib/deviceTelemetry';
 import { REVIEW_THRESHOLDS } from '../lib/reviewThresholds';
 import { storageReviewStatus } from '../lib/storageTelemetry';
-import { desktopDisplayCount } from '../lib/hardwareInventory';
+import { cleanHardwareIdentity, desktopDisplayCount } from '../lib/hardwareInventory';
 import { buttonTap, cardFadeUp, cardTransition, pageFade, pageTransition } from '../lib/motion';
 import type { HardwareStats } from '../types/rigmd';
 import { openDeviceManager } from '../services/autonomyService';
@@ -238,7 +238,7 @@ export default function SystemProfileView({
         storage_details: stats.storage_drives ?? null,
         os_version: cleanValue(stats.os_version),
         gpu_driver: stats.gpu.driver !== 'Unknown' ? cleanValue(stats.gpu.driver) : null,
-        chipset_driver: stats.chipset_driver !== 'Standard/Auto-Managed' ? cleanValue(stats.chipset_driver) : null,
+        chipset_driver: cleanHardwareIdentity(stats.chipset_driver) !== 'Not available' ? cleanHardwareIdentity(stats.chipset_driver) : null,
         system_age: stats.system_age !== 'Unknown' ? cleanValue(stats.system_age) : null,
       };
 
@@ -434,7 +434,9 @@ export default function SystemProfileView({
                     icon={Activity}
                     title="Computer Name"
                     value={cleanValue(stats.device_name)}
-                    tone="neutral"
+                    helper={cleanHardwareIdentity(stats.system_model) !== 'Not available' ? cleanHardwareIdentity(stats.system_model) : undefined}
+                    tone={stats.pending_reboot_required ? 'watch' : 'neutral'}
+                    warningLabel={stats.pending_reboot_required ? 'Restart pending' : undefined}
                     onClick={() => handleCardClick('Device')}
                   />
 
@@ -495,8 +497,9 @@ export default function SystemProfileView({
                     ['System Storage Breakdown', stats.storage_drives?.flatMap(d => d.volumes?.map(v => `${v.drive} (${formatStorageSize(v.total_gb)})`)).join(', ') || 'Not available'],
                     ['Windows version', cleanValue(stats.os_version)],
                     ['Active desktop screens', desktopDisplayCount(stats.connected_displays)],
+                    ['Device model', cleanHardwareIdentity(stats.system_model)],
                     ['Graphics driver', cleanValue(stats.gpu.driver)],
-                    ['Motherboard model', stats.chipset_driver === 'Standard/Auto-Managed' ? 'Not available' : cleanValue(stats.chipset_driver).replace(/\s*\(Auto-Managed\)$/, '')],
+                    ['Motherboard model', cleanHardwareIdentity(stats.chipset_driver)],
                     ['Time since Windows installation (estimate)', cleanValue(stats.system_age).replace(/^~/, 'About ').replace(/\b1 years\b/, '1 year')],
                   ].map(([label, value]) => (
                     <div key={label} className="grid gap-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:gap-5">

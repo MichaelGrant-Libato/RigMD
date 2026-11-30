@@ -209,6 +209,55 @@ public class WmiStorageProvider : IStorageProvider
         healthStatus == 2 ||
         (operationalStatuses != null && operationalStatuses.Any(s => s is 5 or 6));
 
+    public DiskIoStatsDto? GetDiskIoStats()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                @"root\CIMV2",
+                "SELECT Name, PercentDiskTime, AvgDiskQueueLength FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk");
+            searcher.Options.Timeout = TimeSpan.FromSeconds(2);
+            using var results = searcher.Get();
+            var rows = new List<(string? Name, double? ActivePercent, double? QueueLength)>();
+            foreach (ManagementObject obj in results)
+            using (obj)
+            {
+                double? active = double.TryParse(obj["PercentDiskTime"]?.ToString(), out var p) && double.IsFinite(p) ? p : null;
+                double? queue = double.TryParse(obj["AvgDiskQueueLength"]?.ToString(), out var q) && double.IsFinite(q) ? q : null;
+                rows.Add((obj["Name"]?.ToString(), active, queue));
+            }
+            return SelectBusiestDiskIo(rows);
+        }
+        catch
+        {
+            return new DiskIoStatsDto { QuerySucceeded = false };
+        }
+    }
+
+    internal static DiskIoStatsDto SelectBusiestDiskIo(IEnumerable<(string? Name, double? ActivePercent, double? QueueLength)> rows)
+    {
+        var physicalRows = (rows ?? [])
+            .Where(r => !string.IsNullOrWhiteSpace(r.Name) && !string.Equals(r.Name.Trim(), "_Total", StringComparison.OrdinalIgnoreCase))
+            .Where(r => r.ActivePercent.HasValue || r.QueueLength.HasValue)
+            .ToList();
+
+        if (physicalRows.Count == 0)
+            return new DiskIoStatsDto { QuerySucceeded = false };
+
+        var busiest = physicalRows
+            .OrderByDescending(r => r.QueueLength ?? 0)
+            .ThenByDescending(r => r.ActivePercent ?? 0)
+            .First();
+
+        return new DiskIoStatsDto
+        {
+            QuerySucceeded = true,
+            BusiestDiskName = busiest.Name?.Trim(),
+            ActiveTimePercent = busiest.ActivePercent.HasValue ? Math.Round(Math.Clamp(busiest.ActivePercent.Value, 0, 100), 1) : null,
+            AvgQueueLength = busiest.QueueLength.HasValue ? Math.Round(Math.Max(0, busiest.QueueLength.Value), 2) : null
+        };
+    }
+
     private Dictionary<string, int> GetLogicalToPhysicalMapping()
     {
         var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);

@@ -840,8 +840,13 @@ public class ResolutionService
         var ramOk = MemoryPressureRules.IsValidUsage(ramUsage) && ramUsage < memoryMustBeBelow;
         var storageOk = primaryDisk == null || storageUsage < ElevatedStorageThreshold;
         var warningOk = string.IsNullOrWhiteSpace(memoryWarning);
+        var diskIoBottleneck = PerformanceBottleneckPolicy.IsDiskIoBottleneck(hardware.DiskIo);
+        var clockThrottled = PerformanceBottleneckPolicy.IsClockThrottled(hardware.Cpu);
+        var commitExhausted = PerformanceBottleneckPolicy.IsCommitExhausted(hardware.Ram);
+        var pendingReboot = hardware.PendingRebootRequired == true;
 
-        var resolved = cpuOk && ramOk && storageOk && warningOk;
+        var resolved = cpuOk && ramOk && storageOk && warningOk &&
+            !diskIoBottleneck && !clockThrottled && !commitExhausted && !pendingReboot;
 
         var proofItems = new List<object>
         {
@@ -875,6 +880,53 @@ public class ResolutionService
                     "RigMD no longer sees one app using unusually high memory.",
                     "RigMD still sees app memory behavior that needs attention."));
         }
+        if (diskIoBottleneck)
+        {
+            var activePct = Math.Clamp(hardware.DiskIo?.ActiveTimePercent ?? 0, 0, 100);
+            var queue = hardware.DiskIo?.AvgQueueLength ?? 0;
+            proofItems.Add(new
+            {
+                metric_id = "disk_io_activity",
+                label = "Disk I/O activity",
+                value = $"{activePct:0.#}% active (queue {queue:0.1})",
+                status = "high",
+                meaning = "Physical storage busy time and request queue still show sustained contention."
+            });
+        }
+        if (clockThrottled)
+        {
+            proofItems.Add(new
+            {
+                metric_id = "cpu_clock_throttle",
+                label = "Processor clock throttle",
+                value = $"{hardware.Cpu.FrequencyMhz:0} / {hardware.Cpu.MaxFrequencyMhz:0} MHz",
+                status = "high",
+                meaning = "Processor speed remains below 55% of rated maximum while active."
+            });
+        }
+        if (commitExhausted)
+        {
+            var commitPct = PerformanceBottleneckPolicy.GetCommitUsagePercent(hardware.Ram) ?? 0;
+            proofItems.Add(new
+            {
+                metric_id = "memory_commit",
+                label = "Virtual memory commit",
+                value = $"{commitPct:0.#}% ({hardware.Ram.CommittedGb:0.1} / {hardware.Ram.CommitLimitGb:0.1} GB)",
+                status = "high",
+                meaning = "Committed virtual memory remains near exhaustion."
+            });
+        }
+        if (pendingReboot)
+        {
+            proofItems.Add(new
+            {
+                metric_id = "os_pending_reboot",
+                label = "Pending Windows restart",
+                value = "Restart pending",
+                status = "elevated",
+                meaning = "Windows still has updates or system changes waiting for a restart."
+            });
+        }
 
         var result = CreateResult(
             resolved,
@@ -882,7 +934,8 @@ public class ResolutionService
                 ? "Fresh scan shows processor, memory, and storage operating within normal limits. No active issue is detected for this saved check."
                 : "Fresh scan still shows system resource pressure or app memory behavior that may affect performance.",
             proofItems.ToArray());
-        if (!MemoryPressureRules.IsValidUsage(ramUsage) && cpuOk && storageOk && warningOk)
+        if (!MemoryPressureRules.IsValidUsage(ramUsage) && cpuOk && storageOk && warningOk &&
+            !diskIoBottleneck && !clockThrottled && !commitExhausted && !pendingReboot)
         {
             result.resolution_status = "needs_recheck";
             result.resolution_summary = "Fresh scan could not verify RAM pressure because the memory reading is unavailable.";
