@@ -5,6 +5,7 @@ import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, CartesianGrid } fro
 import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, isCurrent, latestDeviceSample, latestGpuSample, measurement, trafficScale, type DeviceFeed, type DeviceSample } from '../lib/deviceTelemetry';
 import { cleanHardwareIdentity, memorySlotSummary } from '../lib/hardwareInventory';
 import { formatTemperature, gpuTemperatureReading, selectedCpuTemperature } from '../lib/temperatureTelemetry';
+import { selectedDriveLabel } from '../lib/storageTelemetry';
 import type { HardwareStats } from '../types/rigmd';
 import { AppActivityPanel, BatteryHealthPanel, ConnectionTestPanel, DriveHealthPanel } from './DeviceDiagnosticPanels';
 import InstalledAppsPanel from './InstalledAppsPanel';
@@ -249,7 +250,7 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
   } else if (hardwareType === 'Storage') {
     Icon = HardDrive;
     title = 'Storage';
-    subtitle = text(stats.storage_type);
+    subtitle = storageView === 'overview' && disk ? selectedDriveLabel(disk) || text(disk.model) : '';
     const active = liveValue(diskLive?.activeTimePercent, '% active', 1, 'Idle', 100);
     const diskMedia = disk?.media_type && disk.media_type !== 'Fixed hard disk media' ? disk.media_type : null;
     content = storageView === 'apps' ? <InstalledAppsPanel />
@@ -390,7 +391,7 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
               <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300"><Icon size={24} /></div>
               <div className="min-w-0">
                 <h2 id="device-detail-title" className="text-2xl font-bold text-white">{title}</h2>
-                <p className="break-words text-sm text-slate-400">{subtitle}</p>
+                {subtitle && <p className="break-words text-sm text-slate-400">{subtitle}</p>}
               </div>
             </div>
             <button type="button" aria-label="Close device details" onClick={onClose}

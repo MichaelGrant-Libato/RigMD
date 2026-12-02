@@ -90,9 +90,7 @@ function formatStorageDisplay(stats: HardwareStats): string {
     rawType.toLowerCase() !== 'not available';
 
   if (driveCount > 1) {
-    return hasKnownType
-      ? `${sizeStr} (${driveCount} Storage Drives • ${rawType})`
-      : `${sizeStr} (${driveCount} Storage Drives)`;
+    return `${sizeStr} (${driveCount} Storage Drives)`;
   }
 
   return hasKnownType ? `${sizeStr} ${rawType}` : `${sizeStr} Total`;

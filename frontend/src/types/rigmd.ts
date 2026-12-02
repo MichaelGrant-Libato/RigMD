@@ -259,6 +259,7 @@ export interface HardwareStats {
   system_age: string;
   chipset_driver: string;
   storage_type: string;
+  windows_volume?: string | null;
   storage_drives?: Array<{
     model: string;
     type: string;
