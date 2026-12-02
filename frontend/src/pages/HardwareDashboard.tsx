@@ -410,16 +410,26 @@ export default function HardwareDashboard({ onStartupReady, onSummaryReady }: { 
         (prior && Date.parse(sample.capturedAtUtc) < Date.parse(prior.capturedAtUtc))) return;
       latestUsageRef.current = sample;
       connectionLost = false;
-      setDeviceFeed(previous => ({ samples: keepDeviceSample(previous.samples, sample, now), now, disconnected: false }));
+      setDeviceFeed(previous => ({ ...previous, samples: keepDeviceSample(previous.samples, sample, now), now, disconnected: false }));
       setStats(previous => previous ? mergeLiveUsage(previous, sample) : previous);
+    });
+    connection.on('ReceiveGpuTelemetry', (sample: Pick<DeviceSample, 'capturedAtUtc' | 'gpuAdapters' | 'collectorStatus'>) => {
+      const now = Date.now();
+      if (disposed || !isCurrent(sample.capturedAtUtc, now)) return;
+      connectionLost = false;
+      setDeviceFeed(previous => ({ ...previous, gpuSamples: keepDeviceSample(previous.gpuSamples ?? [], sample, now), now, disconnected: false }));
     });
     const disconnected = () => {
       if (disposed || connectionLost) return;
       connectionLost = true;
       latestUsageRef.current = null;
       const now = Date.now();
-      setDeviceFeed(previous => ({ samples: keepDeviceSample(previous.samples, { capturedAtUtc: new Date(now).toISOString() }, now),
-        now, disconnected: true }));
+      const gap = { capturedAtUtc: new Date(now).toISOString() };
+      setDeviceFeed(previous => ({
+        samples: keepDeviceSample(previous.samples, gap, now),
+        gpuSamples: previous.gpuSamples && keepDeviceSample(previous.gpuSamples, gap, now),
+        now, disconnected: true,
+      }));
       setStats(previous => previous ? mergeLiveUsage(previous, {}) : previous);
     };
     const retry = () => {

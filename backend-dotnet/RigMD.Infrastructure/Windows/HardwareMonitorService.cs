@@ -10,7 +10,11 @@ namespace RigMD.Infrastructure.Windows;
 public interface IHardwareMonitorService
 {
     void Tick();
-    void TickGpu() => Tick();
+    IReadOnlyList<GpuAdapterReading> SampleGpuAdapters()
+    {
+        Tick();
+        return GetGpuAdapters();
+    }
     double? GetCpuTemperature();
     CpuTemperatureReading? GetCpuTemperatureReading();
     double? GetGpuTemperature();
@@ -34,6 +38,7 @@ public class HardwareMonitorService : IHardwareMonitorService, IDisposable
 {
     private readonly object _syncLock = new();
     private DateTime _lastTickUtc = DateTime.MinValue;
+    private DateTime _lastGpuTickUtc = DateTime.MinValue;
     private DateTime _lastGpuCliProbeUtc = DateTime.MinValue;
     private static readonly TimeSpan MinTickInterval = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan MinGpuCliInterval = TimeSpan.FromMilliseconds(2500);
@@ -102,22 +107,26 @@ public class HardwareMonitorService : IHardwareMonitorService, IDisposable
 
     public void Tick()
     {
-        TickGpu();
+        lock (_syncLock)
+        {
+            var now = DateTime.UtcNow;
+            if (now - _lastTickUtc >= MinTickInterval)
+            {
+                _lastTickUtc = now;
+                UpdateCpuAndRamMetrics();
+            }
+            if (now - _lastGpuTickUtc >= MinTickInterval)
+                UpdateGpuMetrics(now);
+        }
         UpdateCpuTemperature();
     }
 
-    public void TickGpu()
+    public IReadOnlyList<GpuAdapterReading> SampleGpuAdapters()
     {
-        var now = DateTime.UtcNow;
         lock (_syncLock)
         {
-            if (now - _lastTickUtc < MinTickInterval)
-            {
-                return;
-            }
-            _lastTickUtc = now;
-            UpdateCpuAndRamMetrics();
-            UpdateGpuMetrics(now);
+            UpdateGpuMetrics(DateTime.UtcNow);
+            return _gpuAdapters;
         }
     }
 
@@ -199,6 +208,7 @@ public class HardwareMonitorService : IHardwareMonitorService, IDisposable
 
     private void UpdateGpuMetrics(DateTime nowUtc)
     {
+        _lastGpuTickUtc = nowUtc;
         // Always sample every Windows adapter, including integrated graphics on hybrid systems.
         _gpuAdapters = _gpuActivityReader.Read();
         if (!_nvidiaSmiUnavailable && _nvidiaSmiPath != null)

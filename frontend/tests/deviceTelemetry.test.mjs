@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, keepDeviceSample, latestDeviceSample, trafficScale } from '../src/lib/deviceTelemetry.ts';
+import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, keepDeviceSample, latestDeviceSample, latestGpuSample, trafficScale } from '../src/lib/deviceTelemetry.ts';
 
 const now = Date.parse('2026-11-25T13:51:30Z');
 const stamp = seconds => new Date(now + seconds * 1000).toISOString();
@@ -28,6 +28,19 @@ test('late packets cannot roll back the cards and dropped connections clear live
   assert.equal(latestDeviceSample({ samples, now, disconnected: false }), sample);
   assert.equal(latestDeviceSample({ samples, now, disconnected: true }), undefined);
   assert.equal(latestDeviceSample({ samples, now: now + 5001, disconnected: false }), undefined);
+});
+
+test('graphics updates use their own history and never fall back to older GPU activity', () => {
+  const deviceSample = { capturedAtUtc: stamp(0), ramUsedGb: 13, gpuAdapters: [{ usagePercent: 3 }] };
+  const gpuSample = { capturedAtUtc: stamp(-1), gpuAdapters: [{ usagePercent: 17 }] };
+  const feed = { samples: [deviceSample], gpuSamples: [gpuSample], now, disconnected: false };
+
+  assert.equal(latestDeviceSample(feed), deviceSample);
+  assert.equal(latestGpuSample(feed), gpuSample);
+  assert.equal(keepDeviceSample(feed.gpuSamples, { capturedAtUtc: stamp(-2) }, now), feed.gpuSamples);
+  assert.equal(latestGpuSample({ ...feed, now: now + 4500 }), undefined);
+  assert.equal(latestGpuSample({ ...feed, disconnected: true }), undefined);
+  assert.equal(latestGpuSample({ ...feed, gpuSamples: undefined }), deviceSample);
 });
 
 test('measurement text distinguishes an idle disk, missing counters, and small transfers', () => {

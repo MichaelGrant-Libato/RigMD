@@ -19,7 +19,7 @@ import {
 import TopHeader from '../components/TopHeader';
 import { classifyDeviceErrors } from '../lib/deviceErrors';
 import { formatTemperature, selectedCpuTemperature, gpuTemperatureReading } from '../lib/temperatureTelemetry';
-import { formatMeasurement, latestDeviceSample, type DeviceFeed } from '../lib/deviceTelemetry';
+import { formatMeasurement, latestDeviceSample, latestGpuSample, type DeviceFeed } from '../lib/deviceTelemetry';
 import { REVIEW_THRESHOLDS } from '../lib/reviewThresholds';
 import { storageReviewStatus } from '../lib/storageTelemetry';
 import { cleanHardwareIdentity, desktopDisplayCount } from '../lib/hardwareInventory';
@@ -161,10 +161,11 @@ export default function SystemProfileView({
   onOpenMemoryCheck,
 }: SystemProfileViewProps) {
   const latest = latestDeviceSample(feed);
+  const latestGraphics = latestGpuSample(feed);
   const gpuName = stats?.gpu.name?.trim().toLowerCase();
-  const matchingAdapters = latest?.gpuAdapters?.filter(adapter => adapter.name.trim().toLowerCase() === gpuName) ?? [];
+  const matchingAdapters = latestGraphics?.gpuAdapters?.filter(adapter => adapter.name.trim().toLowerCase() === gpuName) ?? [];
   const gpu = matchingAdapters.length === 1 ? matchingAdapters[0]
-    : latest?.gpuAdapters?.length === 1 ? latest.gpuAdapters[0] : undefined;
+    : latestGraphics?.gpuAdapters?.length === 1 ? latestGraphics.gpuAdapters[0] : undefined;
   const liveCpuTemp = selectedCpuTemperature(stats?.cpu, latest ?? {}, feed?.now)?.celsius;
   const liveGpuTemp = gpu ? gpuTemperatureReading(gpu, feed?.now)?.celsius : undefined;
   const memoryUsage = latest?.ramUsagePercent;

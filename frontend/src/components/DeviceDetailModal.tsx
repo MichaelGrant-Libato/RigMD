@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Cpu, MemoryStick, HardDrive, Monitor, Wifi, Activity, Battery, Zap } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, isCurrent, latestDeviceSample, measurement, trafficScale, type DeviceFeed, type DeviceSample } from '../lib/deviceTelemetry';
+import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, isCurrent, latestDeviceSample, latestGpuSample, measurement, trafficScale, type DeviceFeed, type DeviceSample } from '../lib/deviceTelemetry';
 import { cleanHardwareIdentity, memorySlotSummary } from '../lib/hardwareInventory';
 import { formatTemperature, gpuTemperatureReading, selectedCpuTemperature } from '../lib/temperatureTelemetry';
 import type { HardwareStats } from '../types/rigmd';
@@ -148,12 +148,14 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
     measurement(value, ceiling) === null ? (warmingUp ? 'Collecting…' : 'Not available') : formatMeasurement(value, unit, digits, zero);
   const cpuUsage = isCurrent(latest?.cpuUsageCapturedAtUtc, now) ? measurement(latest?.cpuUsagePercent, 100) : null;
   const cpuTemp = selectedCpuTemperature(stats.cpu, latest ?? (waiting ? undefined : {}), now);
-  const recentAdapters = [...samples].reverse().find(sample => sample.gpuAdapters?.length)?.gpuAdapters;
-  const adapters = latest?.gpuAdapters?.length ? latest.gpuAdapters : recentAdapters ?? stats.gpu.adapters ?? [];
+  const gpuSamples = feed?.gpuSamples ?? samples;
+  const latestGraphics = latestGpuSample(feed);
+  const recentAdapters = [...gpuSamples].reverse().find(sample => sample.gpuAdapters?.length)?.gpuAdapters;
+  const adapters = latestGraphics?.gpuAdapters?.length ? latestGraphics.gpuAdapters : recentAdapters ?? stats.gpu.adapters ?? [];
   const inventoryMatches = adapters.filter(adapter => adapter.name.trim().toLowerCase() === stats.gpu.name.trim().toLowerCase());
   const gpu = adapters.find(adapter => adapter.id === (selectedGpuId || stats.gpu.adapter_id))
     ?? (inventoryMatches.length === 1 ? inventoryMatches[0] : adapters[0]);
-  const gpuLive = latest?.gpuAdapters?.find(adapter => adapter.id === gpu?.id);
+  const gpuLive = latestGraphics?.gpuAdapters?.find(adapter => adapter.id === gpu?.id);
   const gpuUsage = isCurrent(gpuLive?.capturedAtUtc, now) ? measurement(gpuLive?.usagePercent, 100) : null;
   const gpuMemoryFresh = isCurrent(gpuLive?.memoryCapturedAtUtc, now);
   const temperatureAdapter = gpuLive ?? (waiting ? gpu : undefined);
@@ -228,12 +230,13 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
         </label>
       )}
       <ActivityChart title="GPU activity · Last 60 seconds" label={utilization} now={now} color="#34d399" upperBound={100}
-        rows={chartReadings(samples, now, sample => {
+        rows={chartReadings(gpuSamples, now, sample => {
           const adapter = sample.gpuAdapters?.find(row => row.id === gpu?.id);
           return { value: measurement(adapter?.usagePercent, 100), timestamp: adapter?.capturedAtUtc ?? null };
         })} />
       <Details>
-        <Field label="Utilization" value={utilization} />
+        <Field label="Utilization" value={utilization}
+          title={gpuUsage !== null ? 'Busiest engine · Read at ' + timestamp(gpuLive?.capturedAtUtc) : undefined} />
         <Field label="Dedicated memory" value={usedMemory(gpuLive?.dedicatedUsedGb, gpu?.dedicatedMemoryGb)} />
         <Field label="Shared memory" value={usedMemory(gpuLive?.sharedUsedGb, gpu?.sharedMemoryGb)} />
         <Field label="Temperature" value={formatTemperature(gpuTemp?.celsius)}
@@ -366,7 +369,8 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
 
   const collectorName = hardwareType === 'GPU' ? 'Graphics' : hardwareType === 'CPU' ? 'CPU temperature' : hardwareType;
   const showLiveStatus = hardwareType !== 'Storage' || storageView === 'overview';
-  const collectorStatus = showLiveStatus ? latest?.collectorStatus?.find(status => status.name === collectorName) : undefined;
+  const statusSample = hardwareType === 'GPU' ? latestGraphics : latest;
+  const collectorStatus = showLiveStatus ? statusSample?.collectorStatus?.find(status => status.name === collectorName) : undefined;
   const statusLabel = collectorStatus?.state === 'live' ? 'Live'
     : collectorStatus?.state === 'collecting' ? 'Collecting…'
       : collectorStatus?.state === 'timed out' ? 'Reading timed out'

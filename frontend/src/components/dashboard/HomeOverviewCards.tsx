@@ -4,7 +4,7 @@ import type { HomeOverview } from '../../lib/homeOverview';
 import { formatStorageCapacity } from '../../lib/storageTelemetry';
 import { UsageBar, MemoryGauge } from './LiveUsageIndicators';
 import { REVIEW_THRESHOLDS } from '../../lib/reviewThresholds';
-import { isCurrent, latestDeviceSample, measurement, type DeviceFeed } from '../../lib/deviceTelemetry';
+import { isCurrent, latestGpuSample, measurement, type DeviceFeed } from '../../lib/deviceTelemetry';
 import { formatTemperature, gpuTemperatureReading } from '../../lib/temperatureTelemetry';
 
 function Card({ title, icon, children }: { title: string; icon: ReactNode; children: ReactNode }) {
@@ -19,7 +19,7 @@ export default function HomeOverviewCards({ overview, error, deviceFeed }: {
   const cpu = overview?.cpu;
   const memory = overview?.memory;
   const network = overview?.network;
-  const gpuReading = latestDeviceSample(deviceFeed);
+  const gpuReading = latestGpuSample(deviceFeed);
   const gpuAdapters = gpuReading?.gpuAdapters ?? [];
   const gpuState = gpuReading?.collectorStatus?.find(status => status.name === 'Graphics')?.state;
   const gpuMessage = !deviceFeed?.disconnected &&
@@ -42,7 +42,8 @@ export default function HomeOverviewCards({ overview, error, deviceFeed }: {
           const temperature = gpuTemperatureReading(adapter, now);
           return <li key={adapter.id} className="space-y-1.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-              <p className="text-lg font-bold tabular-nums text-white">
+              <p className="text-lg font-bold tabular-nums text-white"
+                title={usage !== null && adapter.capturedAtUtc ? 'Busiest engine · Read at ' + new Date(adapter.capturedAtUtc).toLocaleTimeString() : undefined}>
                 {usage === null ? 'Usage unavailable' : usage === 0 ? 'Idle' : usage < 1 ? '<1% activity' : Math.round(usage) + '% activity'}
               </p>
               {temperature && <span className="text-xs tabular-nums text-slate-300" title={temperature.source}>

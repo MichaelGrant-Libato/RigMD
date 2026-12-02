@@ -44,6 +44,7 @@ export interface DeviceSample extends CpuTemperatureSample {
 
 export interface DeviceFeed {
   samples: DeviceSample[];
+  gpuSamples?: DeviceSample[];
   now: number;
   disconnected: boolean;
 }
@@ -57,9 +58,13 @@ export function isCurrent(timestamp: string | null | undefined, now: number): bo
   return age >= -2000 && age <= 5000;
 }
 
-export function latestDeviceSample(feed: DeviceFeed | undefined): DeviceSample | undefined {
-  const sample = feed?.samples[feed.samples.length - 1];
+export function latestDeviceSample(feed: DeviceFeed | undefined, samples = feed?.samples): DeviceSample | undefined {
+  const sample = samples?.[samples.length - 1];
   return sample && feed && !feed.disconnected && isCurrent(sample.capturedAtUtc, feed.now) ? sample : undefined;
+}
+
+export function latestGpuSample(feed: DeviceFeed | undefined): DeviceSample | undefined {
+  return latestDeviceSample(feed, feed?.gpuSamples);
 }
 
 export function keepDeviceSample(samples: DeviceSample[], sample: DeviceSample, now: number): DeviceSample[] {
