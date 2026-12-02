@@ -151,7 +151,7 @@ public class MemoryConsistencyTests
         Gpu = new() { Name = "Test GPU", TemperatureCelsius = 40 },
         ProcessInsights = new() { BrowserMemoryMb = browserMb, BrowserProcessCount = 100, BrowserHeavy = false },
         StorageDrives = new() { new() { Model = "Test SSD", UsagePercent = 25 } },
-        AllDisks = new() { new() { Drive = "C:\\", UsagePercent = 25 } },
+        AllDisks = new() { new() { Drive = "C:\\", TotalGb = 256, UsedGb = 64, UsagePercent = 25 } },
         Network = new() { QuerySucceeded = true, HasActiveAdapter = true, HasIpv4Address = true, HasDefaultGateway = true,
             HasDnsServers = true, DnsResolutionSucceeded = true, PingLatencyMs = 20, PacketLossPercent = 0 }
     };

@@ -267,6 +267,7 @@ export interface HardwareStats {
     interface: string;
     media_type?: string | null;
     bus_type?: string | null;
+    health_identity?: string | null;
     detection_source?: string | null;
     disk_index?: number | null;
     used_gb?: number | null;

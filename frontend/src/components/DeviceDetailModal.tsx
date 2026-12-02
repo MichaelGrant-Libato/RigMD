@@ -287,7 +287,8 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
             <Field label="Volume free space" value={formatMeasurement(volumeFree, ' GB', 1, 'Full')} />
             <Field label="Activity measured" value={timestamp(diskLive?.capturedAtUtc)} />
           </Details>
-          {disk.disk_index != null && <DriveHealthPanel key={disk.disk_index} number={disk.disk_index} model={disk.model} />}
+          {disk.disk_index != null && <DriveHealthPanel key={`${disk.disk_index}-${disk.health_identity ?? disk.model}`}
+            number={disk.disk_index} model={disk.model} identity={disk.health_identity} mediaType={diskMedia ?? disk.type} />}
         </> : <p className="text-sm text-slate-400">Storage devices are unavailable.</p>}
     </>;
   } else if (hardwareType === 'Network') {

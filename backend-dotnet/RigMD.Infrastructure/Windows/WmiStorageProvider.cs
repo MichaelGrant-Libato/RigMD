@@ -1,6 +1,7 @@
 using System.Management;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
+using RigMD.Application.Services;
 
 namespace RigMD.Infrastructure.Windows;
 
@@ -117,7 +118,7 @@ public class WmiStorageProvider : IStorageProvider
             catch (ManagementException) { }
 
             using var diskQuery = new ManagementObjectSearcher(storageNamespace,
-                "SELECT Number, BusType, FriendlyName, SerialNumber, Size FROM MSFT_Disk");
+                "SELECT Number, BusType, FriendlyName, SerialNumber, Size, UniqueId FROM MSFT_Disk");
             using var disks = diskQuery.Get();
             foreach (ManagementObject row in disks)
             using (row)
@@ -133,6 +134,7 @@ public class WmiStorageProvider : IStorageProvider
                     _ => null
                 };
                 drive.BusType = bus;
+                drive.HealthIdentity = StorageVolumePolicy.DiskIdentity(row["UniqueId"]?.ToString());
                 if (bus is not null)
                 {
                     drive.Interface = bus;

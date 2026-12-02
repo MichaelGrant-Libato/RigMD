@@ -94,7 +94,7 @@ public class ScannerEvidenceAuditTests
         hw.Cpu.UsagePercent = 95; hw.Ram.UsagePercent = 95; hw.Cpu.TemperatureCelsius = null;
         hw.StorageDrives[0].IsFailingSmart = true; hw.AllDisks[0].UsagePercent = 95;
         var result = new AutomaticDiagnosisService().Diagnose(new() { Mode = "full", Hardware = hw });
-        foreach (var id in new[] { "cpu_usage", "memory_usage", "storage_usage", "storage_health" })
+        foreach (var id in new[] { "cpu_usage", "memory_usage", "storage_usage_C:", "storage_health" })
             Assert.Contains(result.Proof, p => p.MetricId == id && p.Status == "high");
         Assert.Contains(result.Proof, p => p.MetricId == "cpu_temperature" && p.Status == "unknown");
         Assert.Equal("Escalate", result.ActionCategory);

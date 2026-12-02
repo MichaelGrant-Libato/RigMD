@@ -23,7 +23,7 @@ public class StorageAndNetworkAccuracyTests
         });
 
         Assert.Equal("No Active Issue Detected", componentResult.DiagnosedCategory);
-        Assert.Contains(componentResult.Proof, p => p.MetricId == "storage_usage" && p.Value == "40% used" && p.Status == "normal");
+        Assert.Contains(componentResult.Proof, p => p.MetricId == "storage_usage_C:" && p.Value == "40% used" && p.Status == "normal");
 
         var fullResult = new AutomaticDiagnosisService().Diagnose(new AutomaticDiagnosisInput
         {
@@ -32,7 +32,7 @@ public class StorageAndNetworkAccuracyTests
         });
 
         Assert.NotEqual("Elevated Storage Utilization", fullResult.DiagnosedCategory);
-        Assert.DoesNotContain(fullResult.Proof, p => p.MetricId == "storage_usage" && p.Status == "high");
+        Assert.DoesNotContain(fullResult.Proof, p => p.MetricId.StartsWith("storage_usage") && p.Status == "high");
     }
 
     [Fact]
@@ -42,8 +42,9 @@ public class StorageAndNetworkAccuracyTests
         hardware.AllDisks =
         [
             new() { Drive = "C:\\", Mountpoint = "C:\\", TotalGb = 500, UsedGb = 200, UsagePercent = 40 },
-            new() { Drive = "D:\\", Mountpoint = "D:\\", TotalGb = 200, UsedGb = 190, UsagePercent = 95 }
+            new() { Drive = "D:\\", Mountpoint = "D:\\", DiskIndex = 1, TotalGb = 200, UsedGb = 190, UsagePercent = 95 }
         ];
+        hardware.StorageDrives.Add(new() { DiskIndex = 1, Type = "HDD" });
 
         var result = new AutomaticDiagnosisService().Diagnose(new AutomaticDiagnosisInput
         {
@@ -52,7 +53,23 @@ public class StorageAndNetworkAccuracyTests
         });
 
         Assert.Equal("Elevated Storage Utilization", result.DiagnosedCategory);
-        Assert.Contains(result.Proof, p => p.MetricId == "storage_usage" && p.Value == "95% used" && p.Status == "high");
+        var proof = Assert.Single(result.Proof, p => p.MetricId == "storage_usage_D:");
+        Assert.Equal("95% used", proof.Value);
+        Assert.Equal("high", proof.Status);
+        Assert.Contains("volume D: (HDD)", proof.Meaning);
+
+        var original = new object[] { new { metric_id = proof.MetricId, label = proof.Label, status = proof.Status } };
+        hardware.AllDisks[1].UsedGb = 100;
+        hardware.AllDisks[1].UsagePercent = 50;
+        var recheck = new ResolutionService().CheckResolution(result.DiagnosedCategory, hardware,
+            componentIds: "[\"storage\"]", originalProof: original);
+        Assert.Equal("resolved", recheck.resolution_status);
+        Assert.Contains("Storage space (D:): no longer detected", recheck.resolution_summary);
+
+        hardware.AllDisks.RemoveAt(1);
+        var disconnected = new ResolutionService().CheckResolution(result.DiagnosedCategory, hardware,
+            componentIds: "[\"storage\"]", originalProof: original);
+        Assert.Equal("needs_recheck", disconnected.resolution_status);
     }
 
     [Fact]
@@ -82,7 +99,7 @@ public class StorageAndNetworkAccuracyTests
 
         Assert.Equal("Elevated Storage Utilization", result.DiagnosedCategory);
         Assert.Contains("critically low (90%+ used)", result.RecommendedNextStep, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(result.Proof, p => p.MetricId == "storage_usage" && p.Status == "high" && p.Meaning.Contains("Critically low free space", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(result.Proof, p => p.MetricId == "storage_usage_C:" && p.Status == "high" && p.Meaning.Contains("Critically low free space", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(result.Proof, p => p.Label == "PCI Device" && p.Status == "high");
     }
 

@@ -304,11 +304,8 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         // 5. Storage utilization check (evaluated before moderate RAM/browser workload so storage issues are not masked)
         if (EvalComponent("storage") && storageEvaluation.IsElevated)
         {
-            var volumeLabel = storageEvaluation.TriggerVolume?.Drive?.TrimEnd('\\');
             var freeText = storageEvaluation.FreeGb.HasValue ? $" ({storageEvaluation.FreeGb:0.#} GB free)" : string.Empty;
-            var primary = string.IsNullOrWhiteSpace(volumeLabel)
-                ? $"Storage volume usage is elevated at {maxDiskUsage:0.#}%{freeText} on {hw.PrimaryStorageType}."
-                : $"Storage volume {volumeLabel} usage is elevated at {maxDiskUsage:0.#}%{freeText} on {hw.PrimaryStorageType}.";
+            var primary = $"Storage use is elevated at {maxDiskUsage:0.#}% on {StorageVolumePolicy.DescribeVolume(hw, storageEvaluation.TriggerVolume)}{freeText}.";
             return new AutomaticDiagnosisResult
             {
                 ComponentStatus = ComponentStatus.Present,
@@ -499,13 +496,13 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         if (selectedComponents.Contains("storage"))
         {
             componentSummaries.Add(
-                $"Storage / SSD / HDD is operating normally ({maxDiskUsage:0.#}% in use on {hw.PrimaryStorageType}, drive warning: {(smartFailing ? "reported" : "not reported")}).");
+                $"Storage check measured {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, StorageVolumePolicy.Evaluate(hw).TriggerVolume)}.");
         }
 
         if (selectedComponents.Contains("startup"))
         {
             componentSummaries.Add(
-                $"Startup / Boot configuration on {hw.PrimaryStorageType} ({maxDiskUsage:0.#}% used) is operating normally.");
+                $"Startup check measured {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, StorageVolumePolicy.Evaluate(hw).TriggerVolume)}.");
         }
 
         if (selectedComponents.Contains("gpu") || selectedComponents.Contains("display"))
@@ -654,7 +651,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 DiagnosedCategory = "OS performance degradation",
                 ActionCategory = "Maintain",
                 ConfidenceLabel = ramUsage >= 65 || cpuUsage >= 55 || diskIoBottleneck || clockThrottled || commitExhausted ? "High" : "Medium",
-                Explanation = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType}.{bottleneckSuffix}",
+                Explanation = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, storageEval.TriggerVolume)}.{bottleneckSuffix}",
                 RecommendedNextStep = "Review active CPU, memory, and disk workloads, power/cooling settings, and any pending Windows restarts before choosing an action.",
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
@@ -675,11 +672,11 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             {
                 ComponentStatus = ComponentStatus.Present,
                 TargetScope = targetScopeLabels,
-                PrimaryResult = $"Startup check recorded primary storage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType} and CPU startup baseline at {cpuUsage:0.#}%.",
+                PrimaryResult = $"Startup check recorded {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, storageEval.TriggerVolume)} and CPU activity at {cpuUsage:0.#}%.",
                 DiagnosedCategory = "Boot and startup failure",
                 ActionCategory = "Maintain",
                 ConfidenceLabel = maxDiskUsage >= 80 || cpuUsage >= CpuLoadThresholds.Startup ? "High" : "Medium",
-                Explanation = $"Startup performance check recorded boot drive usage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType} under power plan '{hw.ActivePowerPlan}'.",
+                Explanation = $"Startup performance check recorded {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, storageEval.TriggerVolume)} under power plan '{hw.ActivePowerPlan}'.",
                 RecommendedNextStep = "Review startup applications in Windows Settings or run the guided inspection below to check startup impact and clear temporary caches.",
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
@@ -1111,22 +1108,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         if (Include("storage", "startup"))
         {
             var storageEval = StorageVolumePolicy.Evaluate(hw);
-            var hasUsage = (hw.AllDisks.Any() || hw.StorageDrives.Any(d => d.UsagePercent.HasValue)) &&
-                double.IsFinite(storageEval.EffectiveUsagePercent) && storageEval.EffectiveUsagePercent is >= 0 and <= 100;
-            var volumeLabel = storageEval.TriggerVolume?.Drive?.TrimEnd('\\');
-            var volumeContext = !string.IsNullOrWhiteSpace(volumeLabel) && storageEval.FreeGb.HasValue
-                ? $"Volume {volumeLabel} ({storageEval.FreeGb:0.#} GB free of {storageEval.TriggerVolume!.TotalGb:0.#} GB). "
-                : string.Empty;
-            var spaceAdvice = storageEval.EffectiveUsagePercent >= StorageVolumePolicy.CriticalUsagePercent
-                ? "Critically low free space can slow Windows updates, paging, and temporary files. "
-                : string.Empty;
-            proof.Add(new AutomaticDiagnosisProof
-            {
-                MetricId = "storage_usage", Label = "Storage space",
-                Value = hasUsage ? $"{storageEval.EffectiveUsagePercent:0.#}% used" : "Unavailable",
-                Status = !hasUsage ? "unknown" : storageEval.IsElevated ? "high" : "normal",
-                Meaning = $"{volumeContext}{spaceAdvice}Space used by Windows and saved files. This does not measure drive health."
-            });
+            proof.Add(StorageVolumePolicy.UsageProof(hw, storageEval));
             proof.Add(new AutomaticDiagnosisProof
             {
                 MetricId = "storage_health", Label = "Drive-health warnings",

@@ -71,7 +71,7 @@ public class WarningEvidenceRepositoryTests
     [Theory]
     [InlineData("memory", "memory_usage", "high", "WS-011")]
     [InlineData("cpu", "cpu_usage", "high", "WS-012")]
-    [InlineData("storage", "storage_usage", "high", "WS-013")]
+    [InlineData("storage", "storage_usage_C:", "high", "WS-013")]
     [InlineData("network", "network_loss", "high", "WS-014")]
     [InlineData("battery", "battery_charge", "elevated", "WS-017")]
     public async Task ActualCurrentProducerWarningStatusesSurvivePersistenceAndFeedAlerts(

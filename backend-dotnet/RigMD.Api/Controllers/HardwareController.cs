@@ -40,6 +40,7 @@ public class HardwareController : ControllerBase
                 pending_reboot_required = profile.PendingRebootRequired,
                 chipset_driver = profile.ChipsetDriver,
                 storage_type = profile.PrimaryStorageType,
+                windows_volume = Path.GetPathRoot(Environment.SystemDirectory),
                 storage_drives = profile.StorageDrives.Select(d => new
                 {
                     model = d.Model,
@@ -49,6 +50,7 @@ public class HardwareController : ControllerBase
                     disk_index = d.DiskIndex,
                     media_type = d.MediaType,
                     bus_type = d.BusType,
+                    health_identity = d.HealthIdentity,
                     detection_source = d.DetectionSource,
                     is_failing_smart = d.IsFailingSmart,
                     status = d.IsFailingSmart ? "Storage warning reported" : null,

@@ -1,4 +1,7 @@
 using RigMD.Application.Models;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace RigMD.Application.Services;
 
@@ -20,6 +23,9 @@ public static class StorageVolumePolicy
     public const double CriticalUsagePercent = 90;
     public const double SecondaryLowFreeSpaceGb = 25;
 
+    public static string? DiskIdentity(string? uniqueId) => string.IsNullOrWhiteSpace(uniqueId) ? null :
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uniqueId.Trim().ToUpperInvariant())));
+
     public static DiskVolumeDto? GetPrimaryVolume(HardwareProfileDto hardware) =>
         GetPrimaryVolume(hardware.AllDisks);
 
@@ -40,7 +46,8 @@ public static class StorageVolumePolicy
         var primary = GetPrimaryVolume(disks);
         if (primary == null)
         {
-            var fallbackUsage = storageDrives?.FirstOrDefault()?.UsagePercent ?? 0;
+            var fallbackUsage = storageDrives?.Select(drive => drive.UsagePercent)
+                .FirstOrDefault(usage => usage is >= 0 and <= 100) ?? 0;
             return new StorageEvaluationResult(
                 null,
                 null,
@@ -84,11 +91,63 @@ public static class StorageVolumePolicy
             false);
     }
 
+    private static string? DriveLetter(string? value) => value?.TrimEnd('\\') is { Length: 2 } drive &&
+        char.IsAsciiLetter(drive[0]) && drive[1] == ':' ? drive.ToUpperInvariant() : null;
+
+    private static string? VolumeLetter(DiskVolumeDto volume) => DriveLetter(volume.Drive) ?? DriveLetter(volume.Mountpoint);
+
     public static bool IsSystemDrive(DiskVolumeDto volume) =>
-        volume.Drive.Equals("C:\\", StringComparison.OrdinalIgnoreCase) ||
-        volume.Drive.Equals("C:", StringComparison.OrdinalIgnoreCase) ||
-        volume.Mountpoint.Equals("C:\\", StringComparison.OrdinalIgnoreCase) ||
-        volume.Mountpoint.Equals("C:", StringComparison.OrdinalIgnoreCase);
+        DriveLetter(Path.GetPathRoot(Environment.SystemDirectory)) is { } windowsDrive && VolumeLetter(volume) == windowsDrive;
+
+    internal static bool IsUsageMetric(string metric) => metric == "storage_usage" ||
+        metric.StartsWith("storage_usage_", StringComparison.Ordinal);
+
+    internal static string DescribeVolume(HardwareProfileDto hardware, DiskVolumeDto? volume)
+    {
+        if (volume == null || VolumeLetter(volume) is not { } letter) return "the measured storage";
+        var physical = volume.DiskIndex.HasValue
+            ? hardware.StorageDrives.FirstOrDefault(drive => drive.DiskIndex == volume.DiskIndex)
+            : null;
+        return string.IsNullOrWhiteSpace(physical?.Type) || physical.Type == "Unknown"
+            ? $"volume {letter}" : $"volume {letter} ({physical.Type})";
+    }
+
+    internal static AutomaticDiagnosisProof UsageProof(HardwareProfileDto hardware, StorageEvaluationResult evaluation, string? metric = null)
+    {
+        var volume = evaluation.TriggerVolume;
+        var letter = volume == null ? null : VolumeLetter(volume);
+        var measured = evaluation.EffectiveUsagePercent is >= 0 and <= 100 &&
+            (volume is { TotalGb: > 0 } || volume == null && hardware.StorageDrives.Any(drive => drive.UsagePercent is >= 0 and <= 100));
+        var description = DescribeVolume(hardware, volume);
+        var free = volume != null && evaluation.FreeGb is { } gb ? $" ({gb:0.#} GB free of {volume.TotalGb:0.#} GB)" : "";
+        return new()
+        {
+            MetricId = metric ?? (letter != null ? "storage_usage_" + letter : measured ? "storage_usage_unidentified" : "storage_usage"),
+            Label = letter == null ? "Storage space" : $"Storage space ({letter})",
+            Value = measured ? evaluation.EffectiveUsagePercent.ToString("0.#", CultureInfo.InvariantCulture) + "% used" : "Unavailable",
+            Status = !measured ? "unknown" : evaluation.IsElevated ? "high" : "normal",
+            Meaning = $"Space used on {description}{free}. " +
+                (evaluation.IsElevated && evaluation.EffectiveUsagePercent >= CriticalUsagePercent
+                    ? "Critically low free space can slow Windows updates, paging, and temporary files. " : "") +
+                "Space use is separate from drive health."
+        };
+    }
+
+    internal static AutomaticDiagnosisProof? RecheckVolume(HardwareProfileDto hardware, string metric)
+    {
+        const string prefix = "storage_usage_";
+        if (!metric.StartsWith(prefix, StringComparison.Ordinal) || DriveLetter(metric[prefix.Length..]) is not { } letter)
+            return null;
+        var matches = hardware.AllDisks.Where(volume => VolumeLetter(volume) == letter).Take(2).ToArray();
+        if (matches.Length != 1) return new()
+        {
+            MetricId = metric, Label = $"Storage space ({letter})", Value = "Unavailable", Status = "unknown",
+            Meaning = "The volume from the original check could not be identified in the current readings."
+        };
+        var volume = matches[0];
+        return UsageProof(hardware, new(null, volume, volume.UsagePercent, CalculateFreeGb(volume),
+            IsSystemDrive(volume) ? volume.UsagePercent >= ElevatedUsagePercent : IsSecondaryVolumeTight(volume)), metric);
+    }
 
     public static double? CalculateFreeGb(DiskVolumeDto volume)
     {
@@ -133,6 +192,8 @@ public static class StorageVolumePolicy
                 item.Drive.DiskIndex!.Value,
                 item.Drive.Model,
                 item.Drive.SizeGb,
-                onlyAtRisk ? item.ElevatedVolumes : item.AllVolumes))
+                onlyAtRisk ? item.ElevatedVolumes : item.AllVolumes,
+                item.Drive.HealthIdentity,
+                item.Drive.Type))
             .ToArray();
 }

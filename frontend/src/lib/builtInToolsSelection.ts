@@ -1,3 +1,11 @@
+export interface DriveHealthTarget {
+  number: number;
+  model: string;
+  size_gb?: number;
+  volumes?: string[];
+  type?: string;
+}
+
 export interface BuiltInToolTargetInput {
   diagnosis_mode?: string;
   component_ids?: string | string[];
@@ -5,7 +13,7 @@ export interface BuiltInToolTargetInput {
   component_status?: string;
   session_id?: string;
   proof?: Array<{ metric_id?: string; label?: string; status?: string }>;
-  drive_health_targets?: Array<{ number: number; model: string; size_gb: number; volumes?: string[] }>;
+  drive_health_targets?: DriveHealthTarget[];
 }
 
 export interface SelectedBuiltInTools {
@@ -14,7 +22,14 @@ export interface SelectedBuiltInTools {
   showBootHistory: boolean;
   showBatteryHealth: boolean;
   showCrashRecords: boolean;
-  driveTargets: Array<{ number: number; model: string; size_gb: number; volumes?: string[] }>;
+  driveTargets: DriveHealthTarget[];
+}
+
+export function scopeDriveHealthTargets(drives: DriveHealthTarget[], warningIds: Iterable<string>): DriveHealthTarget[] {
+  const ids = [...warningIds];
+  const volumes = ids.flatMap(id => /^storage_usage_([a-z]:)\\?$/i.exec(id)?.[1]?.toUpperCase() ?? []);
+  if (!volumes.length || ids.includes('storage_health')) return drives;
+  return drives.filter(drive => drive.volumes?.some(volume => volumes.includes(volume.replace(/\\+$/, '').toUpperCase())));
 }
 
 function normalizeComponents(input?: string | string[]): Set<string> {
@@ -110,7 +125,7 @@ export function selectBuiltInToolsForCheck(report: BuiltInToolTargetInput | null
     scenario === 'stuttering-freezing' ||
     mode === 'full';
 
-  const driveTargets = storageInScope ? report.drive_health_targets ?? [] : [];
+  const driveTargets = storageInScope ? scopeDriveHealthTargets(report.drive_health_targets ?? [], attentionIds) : [];
 
   return {
     appActivityMetric,

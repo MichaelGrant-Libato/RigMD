@@ -133,6 +133,7 @@ public class StorageDriveDto
     public int? DiskIndex { get; set; }
     public string MediaType { get; set; } = string.Empty;
     public string? BusType { get; set; }
+    public string? HealthIdentity { get; set; }
     public string DetectionSource { get; set; } = string.Empty;
     public bool IsFailingSmart { get; set; }
     

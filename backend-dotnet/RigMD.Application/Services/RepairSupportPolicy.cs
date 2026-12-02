@@ -33,6 +33,14 @@ public static class RepairSupportPolicy
             if (toolName is "uninstall_installed_app" or "recycle_selected_files" or "empty_recycle_bin" && (rows.Length != 1 || Text(rows[0], "evidence_kind") != "measurement")) return null;
             if (rows.Length != 1 || Text(rows[0], "status") is not ("high" or "elevated" or "warning" or "critical" or "still needs attention") ||
                 Text(rows[0], "evidence_kind") is "unavailable" or "missing_follow_up") return null;
+            if (metricId == "storage_usage")
+            {
+                // Older checks may describe a secondary volume while carrying the Windows-volume action key.
+                var namedVolume = System.Text.RegularExpressions.Regex.Match(Text(rows[0], "meaning"), @"\bVolume ([A-Za-z]:)");
+                var windowsVolume = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\');
+                if (namedVolume.Success && !namedVolume.Groups[1].Value.Equals(windowsVolume, StringComparison.OrdinalIgnoreCase))
+                    return null;
+            }
             var percent = System.Text.RegularExpressions.Regex.Match(Text(rows[0], "value"), @"^(\d+(?:\.\d+)?)%");
             if (!percent.Success || !double.TryParse(percent.Groups[1].Value, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var usage) || usage < 80 || usage > 100) return null;

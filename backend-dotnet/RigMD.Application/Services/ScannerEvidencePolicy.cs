@@ -79,7 +79,7 @@ internal static class ScannerEvidencePolicy
         foreach (var reading in proof)
         {
             reading.EvidenceKind = ReadingEvidence.Kind(reading.MetricId, reading.Status);
-            reading.RuleVersion = ReadingEvidence.RuleVersion;
+            reading.RuleVersion = ReadingEvidence.Version(reading.MetricId);
         }
         var warnings = proof.Where(p => p.Status is "high" or "elevated" or "still needs attention").ToArray();
         var missing = proof.Where(p => p.Status == "unknown").ToArray();
@@ -142,7 +142,7 @@ internal static class ScannerEvidencePolicy
         if (scenario == "blue-screen-crash") return "System crash or stop error requires review";
         if (Has("memory_usage") || Has("memory_app_warning") || Has("memory_commit")) return "High Memory Pressure";
         if (Has("cpu_usage")) return "Elevated CPU Utilization";
-        if (Has("storage_usage")) return "Elevated Storage Utilization";
+        if (warnings.Any(p => StorageVolumePolicy.IsUsageMetric(p.MetricId))) return "Elevated Storage Utilization";
         if (Has("disk_io_activity") || Has("cpu_clock_throttle") || Has("os_pending_reboot")) return "OS performance degradation";
         if (warnings.Any(p => p.MetricId.StartsWith("network_"))) return "Network issue";
         if (HasAnyDeviceError()) return "Device status warning";

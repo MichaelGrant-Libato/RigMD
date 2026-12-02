@@ -123,37 +123,50 @@ export function ConnectionTestPanel() {
 interface DriveHealth {
   state: string; capturedAt: string; model?: string | null; temperature?: number | null;
   wearPercent?: number | null; powerOnHours?: number | null; uncorrectedReads?: number | null; uncorrectedWrites?: number | null;
+  busType?: string | null; temperatureSource?: string | null; wearSource?: string | null; powerOnHoursSource?: string | null;
+  details?: Array<{ label: string; value: string; source: string }>;
 }
 
-function ReadingFields({ fields }: { fields: [string, string][] }) {
-  return <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">{fields.map(([name, value]) =>
+function ReadingFields({ fields }: { fields: [string, string, string?][] }) {
+  return <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">{fields.map(([name, value, source]) =>
     <div key={name}><dt className="text-xs text-slate-400">{name}</dt>
-      <dd className="text-sm font-medium text-white">{value}</dd></div>)}</dl>;
+      <dd className="text-sm font-medium text-white">{value}
+        {source && <span className="block text-xs font-normal text-slate-400">{source}</span>}
+      </dd></div>)}</dl>;
 }
 
-export function DriveHealthPanel({ number, model, sessionId, volumes }: {
-  number: number; model: string; sessionId?: string; volumes?: string[];
+export function DriveHealthPanel({ number, model, sessionId, volumes, identity, mediaType }: {
+  number: number; model: string; sessionId?: string; volumes?: string[]; identity?: string | null; mediaType?: string | null;
 }) {
-  const path = (sessionId ? 'checks/' + encodeURIComponent(sessionId) + '/' : '') + 'drives/' + number + '/health';
-  return <DiagnosticPanel<DriveHealth> title={sessionId ? 'Drive Health · ' + model : 'Drive Health'} path={path} button="Read drive health"
+  const path = (sessionId ? 'checks/' + encodeURIComponent(sessionId) + '/' : '') + 'drives/' + number + '/health'
+    + (!sessionId && identity ? '?identity=' + encodeURIComponent(identity) : '');
+  const counters = 'Windows reliability counters';
+  const hdd = /\bHDD\b/i.test(mediaType ?? '');
+  const metric = (label: string, value: unknown, unit = '', source?: string | null): [string, string, string?] => {
+    const number = measurement(value);
+    return number === null ? [label, 'Not available'] : [label, formatMeasurement(number, unit, 0, '0' + unit), source ?? counters];
+  };
+  return <DiagnosticPanel<DriveHealth> key={path} title={sessionId ? 'Drive Health · ' + model : 'Drive Health'} path={path} button="Read drive health"
     description={sessionId && volumes?.length
       ? 'Read current reliability counters for the physical drive that held ' + volumes.join(', ') + ' at the saved check.'
-      : 'Read the reliability counters Windows exposes for this physical drive.'}>
-    {reading => reading.state === 'permission denied'
-      ? <p className="text-sm text-amber-200">Windows denied access to this drive’s reliability counters.</p>
-      : reading.state === 'drive changed'
-        ? <p className="text-sm text-amber-200">This drive no longer matches the one in the saved check. Open Storage in My Device Info to view the current drives.</p>
-      : reading.state !== 'measured'
-        ? <p className="text-sm text-slate-300">Windows did not expose reliability counters for this drive.</p>
-        : <>
+      : 'Read available reliability and SMART data for the selected physical drive.'}>
+    {reading => reading.state === 'drive changed' || reading.state === 'drive unavailable'
+      ? <p className="text-sm text-amber-200">This drive could not be matched to the earlier reading. Refresh My Device Info before trying again.</p>
+      : <>
           <p className="text-xs text-slate-400">{(reading.model || model) + ' · ' + observed(reading.capturedAt)}</p>
+          {reading.state === 'permission denied' && <p className="text-sm text-amber-200">Windows denied access to this drive’s reliability counters.</p>}
+          {reading.state === 'unavailable' && <p className="text-sm text-slate-300">Windows did not expose reliability counters for this drive.</p>}
           <ReadingFields fields={[
-            ['Temperature', measurement(reading.temperature) === null ? 'Not available' : reading.temperature + '°C'],
-            ['Wear used', formatMeasurement(reading.wearPercent, '%', 0, 'None reported')],
-            ['Power-on hours', formatMeasurement(reading.powerOnHours, ' h')],
-            ['Uncorrected read errors', formatMeasurement(reading.uncorrectedReads)],
-            ['Uncorrected write errors', formatMeasurement(reading.uncorrectedWrites)],
+            metric('Temperature', reading.temperature, '°C', reading.temperatureSource),
+            hdd ? ['Wear used', 'Not applicable'] : metric('Wear used', reading.wearPercent, '%', reading.wearSource),
+            metric('Power-on hours', reading.powerOnHours, ' h', reading.powerOnHoursSource),
+            metric('Uncorrected read errors', reading.uncorrectedReads),
+            metric('Uncorrected write errors', reading.uncorrectedWrites),
           ]} />
+          {!!reading.details?.length && <details className="space-y-2 rounded-lg border border-[var(--rigmd-border)] p-3">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-200">SMART and Windows details</summary>
+            <ReadingFields fields={reading.details.map(detail => [detail.label, detail.value, detail.source])} />
+          </details>}
         </>}
   </DiagnosticPanel>;
 }
@@ -308,6 +321,8 @@ export function CheckBuiltInToolsSection({ report, onMemoryCheck }: {
             key={`${drive.number}-${drive.model}`}
             number={drive.number}
             model={drive.model}
+            sessionId={report?.session_id}
+            mediaType={drive.type}
             volumes={drive.volumes}
           />
         ))}

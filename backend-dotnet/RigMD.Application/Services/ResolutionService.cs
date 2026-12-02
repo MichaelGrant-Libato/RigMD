@@ -159,12 +159,25 @@ public class ResolutionService
                     evidence_kind = "reported_status", rule_version = ReadingEvidence.RuleVersion
                 }).ToArray()
             };
-        var warnings = condition.Proof.Where(p => p.Status is "high" or "elevated" or "still needs attention").ToArray();
-        var unavailable = condition.Proof.Where(p => p.Status == "unknown").ToArray();
+        var readings = condition.Proof.ToList();
         var crashCheck = scenario is "app-crashes" or "blue-screen-crash";
         var originalWarnings = (originalProof ?? []).Select(item => JsonSerializer.SerializeToElement(item)).Where(row =>
             row.TryGetProperty("status", out var status) && status.GetString() is "high" or "elevated" or "still needs attention")
             .Select(row => row.TryGetProperty("metric_id", out var metric) ? metric.GetString() : null).ToHashSet();
+        if (readings.Any(p => StorageVolumePolicy.IsUsageMetric(p.MetricId)))
+        {
+            foreach (var metric in originalWarnings.OfType<string>().Order(StringComparer.Ordinal))
+            {
+                if (readings.Any(p => p.MetricId == metric) || StorageVolumePolicy.RecheckVolume(hardware, metric) is not { } reading)
+                    continue;
+                reading.CapturedAt = checkedAt;
+                reading.RuleVersion = ReadingEvidence.Version(metric);
+                reading.EvidenceKind = ReadingEvidence.Kind(metric, reading.Status);
+                readings.Add(reading);
+            }
+        }
+        var warnings = readings.Where(p => p.Status is "high" or "elevated" or "still needs attention").ToArray();
+        var unavailable = readings.Where(p => p.Status == "unknown").ToArray();
         var requiredUnavailable = crashCheck ? unavailable.Where(p =>
             p.MetricId is "application_crash_history" or "system_crash_history" or "event_query_coverage" ||
             originalWarnings.Contains(p.MetricId) ||
@@ -192,7 +205,7 @@ public class ResolutionService
         {
             resolution_status = active ? "still_active" : incomplete ? "needs_recheck" : "resolved",
             resolution_checked_at = checkedAt.ToString("o"), resolution_summary = summary,
-            resolution_proof = condition.Proof.Select(p => (object)new
+            resolution_proof = readings.Select(p => (object)new
             {
                 metric_id = p.MetricId, captured_at = (p.CapturedAt ?? checkedAt).ToString("o"),
                 evidence_kind = p.EvidenceKind, rule_version = p.RuleVersion,

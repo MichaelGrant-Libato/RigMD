@@ -127,7 +127,7 @@ public class MeasuredEvidenceConsistencyTests
     {
         var result = new AutomaticDiagnosisService().Diagnose(new AutomaticDiagnosisInput { Hardware = Profile() });
         Assert.Contains(result.Proof, p => p.MetricId == "gpu_temperature" && p.Status == "unknown");
-        Assert.Contains(result.Proof, p => p.MetricId == "storage_usage" && p.Value == "74.8% used");
+        Assert.Contains(result.Proof, p => p.MetricId.StartsWith("storage_usage") && p.Value == "74.8% used");
         Assert.Contains(result.Proof, p => p.MetricId == "storage_health" && p.Status == "info" && p.Value == "No warning reported");
         Assert.DoesNotContain(result.Proof, p => p.MetricId == "graphics_devices" && p.Value.Contains("temperature"));
     }

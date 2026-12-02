@@ -41,8 +41,8 @@ public sealed class DeviceDiagnosticsController(DeviceDiagnosticRunner runner,
     }
 
     [HttpGet("drives/{number:int:min(0)}/health")]
-    public Task<IActionResult> DriveHealth(int number, CancellationToken token) =>
-        RunAsync("drive health", ct => WindowsHardwareHealth.ReadDriveAsync(number, ct), token);
+    public Task<IActionResult> DriveHealth(int number, CancellationToken token, [FromQuery] string? identity = null) =>
+        RunAsync($"drive health:{number}", ct => WindowsHardwareHealth.ReadDriveAsync(number, ct, identity), token);
 
     [HttpGet("battery-health")]
     public Task<IActionResult> BatteryHealth(CancellationToken token) =>
@@ -61,7 +61,7 @@ public sealed class DeviceDiagnosticsController(DeviceDiagnosticRunner runner,
             return Conflict(new { detail = "This saved check could not be matched to this PC." });
         var target = session.DriveHealthTargets.FirstOrDefault(drive => drive.Number == number);
         if (target is null) return NotFound(new { detail = "The saved check has no matching drive." });
-        return await RunAsync("drive health", async ct =>
+        return await RunAsync($"drive health:{number}", async ct =>
         {
             var current = await Task.Run(() => (Drives: storage?.GetStorageDrives(), Volumes: storage?.GetAllDisks()), ct);
             var match = current.Drives?.FirstOrDefault(drive => drive.DiskIndex == number);
@@ -70,7 +70,7 @@ public sealed class DeviceDiagnosticsController(DeviceDiagnosticRunner runner,
                 !target.Volumes.All(volume => current.Volumes?.Any(item => item.DiskIndex == number &&
                     item.Drive.Equals(volume, StringComparison.OrdinalIgnoreCase)) == true))
                 return new DriveHealthReading("drive changed", DateTimeOffset.UtcNow);
-            return await WindowsHardwareHealth.ReadDriveAsync(number, ct);
+            return await WindowsHardwareHealth.ReadDriveAsync(number, ct, target.HealthIdentity ?? match.HealthIdentity);
         }, token);
     }
 

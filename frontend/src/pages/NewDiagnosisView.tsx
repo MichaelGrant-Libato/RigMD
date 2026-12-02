@@ -1,6 +1,7 @@
 import CheckReadings from '../components/CheckReadings';
 import { CheckBuiltInToolsSection } from '../components/DeviceDiagnosticPanels';
 import { getApiErrorMessage } from '../lib/apiErrorMessage';
+import type { DriveHealthTarget } from '../lib/builtInToolsSelection';
 import CheckNextSteps from '../components/CheckNextSteps';
 import ResultDetails from '../components/ResultDetails';
 import WindowsToolGuide from '../components/WindowsToolGuide';
@@ -131,7 +132,7 @@ interface DiagnosticReport {
   verification_target?: VerificationTarget;
 
   session_id?: string;
-  drive_health_targets?: Array<{ number: number; model: string; size_gb: number; volumes?: string[] }>;
+  drive_health_targets?: DriveHealthTarget[];
 
   resolution_status?: string;
   resolution_checked_at?: string | null;
