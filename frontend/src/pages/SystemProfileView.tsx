@@ -17,15 +17,17 @@ import {
 } from 'lucide-react';
 
 import TopHeader from '../components/TopHeader';
+import { classifyDeviceErrors } from '../lib/deviceErrors';
 import { formatTemperature, selectedCpuTemperature, gpuTemperatureReading } from '../lib/temperatureTelemetry';
-import { formatMeasurement, latestDeviceSample, type DeviceFeed } from '../lib/deviceTelemetry';
+import { formatMeasurement, latestDeviceSample, latestGpuSample, type DeviceFeed } from '../lib/deviceTelemetry';
 import { REVIEW_THRESHOLDS } from '../lib/reviewThresholds';
 import { storageReviewStatus } from '../lib/storageTelemetry';
-import { desktopDisplayCount } from '../lib/hardwareInventory';
+import { cleanHardwareIdentity, desktopDisplayCount } from '../lib/hardwareInventory';
 import { buttonTap, cardFadeUp, cardTransition, pageFade, pageTransition } from '../lib/motion';
 import type { HardwareStats } from '../types/rigmd';
+import { openDeviceManager } from '../services/autonomyService';
 import { saveHardwareProfile } from '../services/profileService';
-import DeviceDetailModal, { HardwareType } from '../components/DeviceDetailModal';
+import DeviceDetailModal, { HardwareType, type StorageView } from '../components/DeviceDetailModal';
 
 interface SystemProfileViewProps {
   stats: HardwareStats | null;
@@ -88,9 +90,7 @@ function formatStorageDisplay(stats: HardwareStats): string {
     rawType.toLowerCase() !== 'not available';
 
   if (driveCount > 1) {
-    return hasKnownType
-      ? `${sizeStr} (${driveCount} Storage Drives • ${rawType})`
-      : `${sizeStr} (${driveCount} Storage Drives)`;
+    return `${sizeStr} (${driveCount} Storage Drives)`;
   }
 
   return hasKnownType ? `${sizeStr} ${rawType}` : `${sizeStr} Total`;
@@ -159,10 +159,11 @@ export default function SystemProfileView({
   onOpenMemoryCheck,
 }: SystemProfileViewProps) {
   const latest = latestDeviceSample(feed);
+  const latestGraphics = latestGpuSample(feed);
   const gpuName = stats?.gpu.name?.trim().toLowerCase();
-  const matchingAdapters = latest?.gpuAdapters?.filter(adapter => adapter.name.trim().toLowerCase() === gpuName) ?? [];
+  const matchingAdapters = latestGraphics?.gpuAdapters?.filter(adapter => adapter.name.trim().toLowerCase() === gpuName) ?? [];
   const gpu = matchingAdapters.length === 1 ? matchingAdapters[0]
-    : latest?.gpuAdapters?.length === 1 ? latest.gpuAdapters[0] : undefined;
+    : latestGraphics?.gpuAdapters?.length === 1 ? latestGraphics.gpuAdapters[0] : undefined;
   const liveCpuTemp = selectedCpuTemperature(stats?.cpu, latest ?? {}, feed?.now)?.celsius;
   const liveGpuTemp = gpu ? gpuTemperatureReading(gpu, feed?.now)?.celsius : undefined;
   const memoryUsage = latest?.ramUsagePercent;
@@ -173,14 +174,49 @@ export default function SystemProfileView({
 
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isOpeningDeviceManager, setIsOpeningDeviceManager] = useState(false);
+  const [deviceManagerMessage, setDeviceManagerMessage] = useState<string | null>(null);
+  const classifiedDeviceErrors = classifyDeviceErrors(stats?.device_errors);
+  const deviceNoticeGroups = [
+    {
+      key: 'faults',
+      title: 'Device Status Warnings Reported',
+      subtitle: 'Windows Device Manager reported active errors for these devices.',
+      containerClass: 'border-red-500/25 bg-red-500/10 text-red-200',
+      buttonClass: 'border-red-400/30 bg-red-500/15 text-red-100 hover:bg-red-500/25',
+      items: classifiedDeviceErrors.faults,
+    },
+    {
+      key: 'driver_missing',
+      title: 'Missing Device Drivers Detected',
+      subtitle: 'Windows does not have a driver installed for these devices yet. This does not mean physical hardware failure — check Windows Update (Optional updates) or your PC maker\'s drivers.',
+      containerClass: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+      buttonClass: 'border-amber-400/30 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25',
+      items: classifiedDeviceErrors.missingDrivers,
+    },
+  ].filter(group => group.items.length > 0);
   
   const [selectedHardwareType, setSelectedHardwareType] = useState<HardwareType | null>(null);
+  const [initialStorageView, setInitialStorageView] = useState<StorageView>('overview');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const closeDeviceDetails = useCallback(() => setIsModalOpen(false), []);
 
-  const handleCardClick = (type: HardwareType) => {
+  const handleCardClick = (type: HardwareType, storageTab: StorageView = 'overview') => {
+    setInitialStorageView(storageTab);
     setSelectedHardwareType(type);
     setIsModalOpen(true);
+  };
+
+  const handleOpenDeviceManager = async () => {
+    setIsOpeningDeviceManager(true);
+    setDeviceManagerMessage(null);
+    try {
+      await openDeviceManager();
+    } catch (err) {
+      setDeviceManagerMessage(err instanceof Error ? err.message : 'Could not open Windows Device Manager.');
+    } finally {
+      setIsOpeningDeviceManager(false);
+    }
   };
 
   const handleSaveProfile = async () => {
@@ -201,7 +237,7 @@ export default function SystemProfileView({
         storage_details: stats.storage_drives ?? null,
         os_version: cleanValue(stats.os_version),
         gpu_driver: stats.gpu.driver !== 'Unknown' ? cleanValue(stats.gpu.driver) : null,
-        chipset_driver: stats.chipset_driver !== 'Standard/Auto-Managed' ? cleanValue(stats.chipset_driver) : null,
+        chipset_driver: cleanHardwareIdentity(stats.chipset_driver) !== 'Not available' ? cleanHardwareIdentity(stats.chipset_driver) : null,
         system_age: stats.system_age !== 'Unknown' ? cleanValue(stats.system_age) : null,
       };
 
@@ -276,16 +312,47 @@ export default function SystemProfileView({
             </div>
           )}
 
-          {stats?.device_errors && stats.device_errors.length > 0 && (
-            <div className="rounded-lg border border-red-500/25 bg-red-500/10 p-4 text-sm font-medium text-red-300">
-              <h4 className="mb-1 font-bold">Warning: Hardware Errors Detected</h4>
-              <ul className="list-disc pl-5">
-                {stats.device_errors.map(err => (
-                  <li key={err.device_id}>{err.name} (Code {err.error_code})</li>
+          {deviceNoticeGroups.map(group => (
+            <div key={group.key} className={`rounded-lg border p-4 text-sm ${group.containerClass}`}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <h4 className="font-bold">{group.title}</h4>
+                  <p className="mt-1 text-xs opacity-90">{group.subtitle}</p>
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCardClick('Storage', 'drivers')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${group.buttonClass}`}
+                  >
+                    Inspect Drivers
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenDeviceManager}
+                    disabled={isOpeningDeviceManager}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${group.buttonClass}`}
+                  >
+                    {isOpeningDeviceManager ? 'Opening...' : 'Open Device Manager'}
+                  </button>
+                </div>
+              </div>
+              <ul className="mt-3 list-disc space-y-1.5 pl-5 font-medium">
+                {group.items.map((err, index) => (
+                  <li key={`${err.device_id || err.name}-${err.error_code}-${index}`}>
+                    <span>{err.name} (Code {err.error_code})</span>
+                    <span className="block text-xs font-normal opacity-90">
+                      {err.meaning}
+                      {err.hint ? ` · ${err.hint}` : ''}
+                    </span>
+                  </li>
                 ))}
               </ul>
+              {deviceManagerMessage && (
+                <p className="mt-2 text-xs font-medium opacity-90">{deviceManagerMessage}</p>
+              )}
             </div>
-          )}
+          ))}
 
           {!stats ? (
             <section className="rounded-2xl border border-[var(--rigmd-border)] bg-[#101821] p-6">
@@ -366,7 +433,9 @@ export default function SystemProfileView({
                     icon={Activity}
                     title="Computer Name"
                     value={cleanValue(stats.device_name)}
-                    tone="neutral"
+                    helper={cleanHardwareIdentity(stats.system_model) !== 'Not available' ? cleanHardwareIdentity(stats.system_model) : undefined}
+                    tone={stats.pending_reboot_required ? 'watch' : 'neutral'}
+                    warningLabel={stats.pending_reboot_required ? 'Restart pending' : undefined}
                     onClick={() => handleCardClick('Device')}
                   />
 
@@ -374,7 +443,7 @@ export default function SystemProfileView({
                     icon={Wifi}
                     title="Network"
                     value={stats.network?.adapter_name || 'Connection Test'}
-                    helper={stats.network?.has_active_adapter === false ? 'No active interface found' : 'Check your connection'}
+                    helper={stats.network?.has_active_adapter === false ? 'No active interface found' : 'Open connection test'}
                     onClick={() => handleCardClick('Network')}
                   />
                 </motion.div>
@@ -427,8 +496,9 @@ export default function SystemProfileView({
                     ['System Storage Breakdown', stats.storage_drives?.flatMap(d => d.volumes?.map(v => `${v.drive} (${formatStorageSize(v.total_gb)})`)).join(', ') || 'Not available'],
                     ['Windows version', cleanValue(stats.os_version)],
                     ['Active desktop screens', desktopDisplayCount(stats.connected_displays)],
+                    ['Device model', cleanHardwareIdentity(stats.system_model)],
                     ['Graphics driver', cleanValue(stats.gpu.driver)],
-                    ['Motherboard model', stats.chipset_driver === 'Standard/Auto-Managed' ? 'Not available' : cleanValue(stats.chipset_driver).replace(/\s*\(Auto-Managed\)$/, '')],
+                    ['Motherboard model', cleanHardwareIdentity(stats.chipset_driver)],
                     ['Time since Windows installation (estimate)', cleanValue(stats.system_age).replace(/^~/, 'About ').replace(/\b1 years\b/, '1 year')],
                   ].map(([label, value]) => (
                     <div key={label} className="grid gap-1 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:gap-5">
@@ -462,6 +532,7 @@ export default function SystemProfileView({
         onMemoryCheck={onOpenMemoryCheck}
         hardwareType={selectedHardwareType}
         stats={stats}
+        initialStorageView={initialStorageView}
       />
     </>
   );

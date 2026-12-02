@@ -258,6 +258,17 @@ public class DiagnosticController : ControllerBase
                     resolution_proof =
                         Array.Empty<object>(),
 
+                    drive_health_targets = StorageVolumePolicy
+                        .BuildDriveHealthTargets(hardware.StorageDrives, onlyAtRisk: false)
+                        .Select(target => new
+                        {
+                            number = target.Number,
+                            model = target.Model,
+                            size_gb = target.SizeGb,
+                            volumes = target.Volumes,
+                            type = target.Type
+                        }),
+
                     created_at =
                         DateTime.UtcNow
                             .ToString("o")
@@ -380,9 +391,11 @@ public class DiagnosticController : ControllerBase
         {
             if (item.ValueKind != JsonValueKind.Object ||
                 !item.TryGetProperty("metric_id", out var id) || id.ValueKind != JsonValueKind.String ||
-                !CloudMetricLabels.TryGetValue(id.GetString()!, out var label) ||
                 !item.TryGetProperty("value", out var reading) || reading.ValueKind != JsonValueKind.String ||
                 !item.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String) continue;
+            var metric = id.GetString()!;
+            if (Regex.IsMatch(metric, @"\Astorage_usage_[A-Za-z]:\\?\z", RegexOptions.CultureInvariant)) metric = "storage_usage";
+            if (!CloudMetricLabels.TryGetValue(metric, out var label)) continue;
             var value = reading.GetString()!;
             var state = status.GetString()!;
             if (state is not ("high" or "elevated" or "normal" or "info" or "still needs attention") || value.Length > 80 ||

@@ -8,6 +8,7 @@ import CheckNextSteps from '../components/CheckNextSteps';
 import ResultDetails from '../components/ResultDetails';
 import { getCheckOverview, getCheckAdvice, getCheckEvidenceLabel, getCheckCoverageNotice } from '../lib/checkPresentation';
 import { getFindingChanges } from '../lib/findingChanges';
+import { scopeDriveHealthTargets, type DriveHealthTarget } from '../lib/builtInToolsSelection';
 import { explanationSourceLabel, explanationStatusLabel } from '../lib/diagnosticReadingVisuals';
 import { plainDiagnosticText, friendlyActionCategory, friendlyToolName, friendlyVerification } from '../lib/diagnosticLanguage';
 import {
@@ -87,7 +88,7 @@ interface SessionDetail {
   explanation_source?: string;
   explanation_model?: string;
   explanation_status?: string;
-  drive_health_targets?: Array<{ number: number; model: string; volumes: string[] }>;
+  drive_health_targets?: DriveHealthTarget[];
   recommended_next_step?: string;
   primary_result?: string;
   proof?: SessionDetail['resolution_proof'];
@@ -444,6 +445,10 @@ export default function DiagnosticSessionDetailView({
     fetchSession();
   }, [fetchSession]);
 
+  const storageWarnings = session?.proof?.filter(reading =>
+    /^storage_(usage(?:_|$)|health$)/.test(reading.metric_id ?? '') && reading.status === 'high') ?? [];
+  const healthTargets = scopeDriveHealthTargets(session?.drive_health_targets ?? [], storageWarnings.map(reading => reading.metric_id ?? ''));
+
   return (
     <>
       <TopHeader
@@ -545,10 +550,10 @@ export default function DiagnosticSessionDetailView({
                 <BootHistoryPanel key={`boot-${sessionId}`} />}
               {(session.scenario_id === 'rapid-battery-drain' || parseComponentIds(session.component_ids).includes('battery')) &&
                 session.component_status !== 'NotPresent' && <BatteryHealthPanel key={`battery-${sessionId}`} />}
-              {session.proof?.some(reading => ['storage_usage', 'storage_health'].includes(reading.metric_id ?? '') && reading.status === 'high') &&
-                (session.drive_health_targets?.length
-                  ? session.drive_health_targets.map(drive => <DriveHealthPanel key={`${sessionId}-${drive.number}`}
-                      sessionId={sessionId} number={drive.number} model={drive.model} volumes={drive.volumes} />)
+              {storageWarnings.length > 0 &&
+                (healthTargets.length
+                  ? healthTargets.map(drive => <DriveHealthPanel key={`${sessionId}-${drive.number}`}
+                      sessionId={sessionId} number={drive.number} model={drive.model} volumes={drive.volumes} mediaType={drive.type} />)
                   : <p className="text-sm text-slate-400">Open My Device Info → Storage to choose a drive and read its current health counters.</p>)}
               {session.proof?.some(reading => ['application_crash_history', 'system_crash_history'].includes(reading.metric_id ?? '')) &&
                 <RecordedCrashEventsPanel key={`crashes-${sessionId}`} sessionId={sessionId} />}

@@ -162,7 +162,7 @@ public class RecurringPatternService
             "application_crash_history" => "Review the affected app, event times and error details. No new records in a short follow-up do not prove a repair. If symptoms return, follow the app maker's troubleshooting guidance.",
             "memory_usage" or "memory_app_warning" => "Save your work, review memory-heavy apps, and approve closing only apps you no longer need. Recheck memory afterward. High use is not a memory-cell test.",
             "cpu_usage" => "Review the apps using the processor. Recheck after the workload settles; a brief high reading does not prove a processor fault.",
-            "storage_usage" => "Review free storage space. Preview any cleanup, approve only the files you intend to remove, and check space afterward.",
+            _ when StorageVolumePolicy.IsUsageMetric(key) => "Review the free space recorded in the related checks. Preview any cleanup, approve only the files you intend to remove, and check space afterward.",
             "battery_charge" => "Connect a suitable charger and check whether charging starts. Repeated low charge alone does not measure battery wear.",
             _ when key.StartsWith("network_", StringComparison.Ordinal) => "Check the connection and which network test failed. Approve only a relevant network action, then repeat the same test.",
             _ => "Open the related checks to identify the affected device or app. Review a relevant action before approving it; seek a technician if the problem continues or physical damage is suspected."

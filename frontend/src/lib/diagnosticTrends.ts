@@ -8,7 +8,7 @@ import type { SessionSummary } from '../types/rigmd.ts';
 export const TREND_METRICS = [
   { id: 'memory_usage', label: 'Memory use', description: 'Memory used by running apps' },
   { id: 'cpu_usage', label: 'Processor activity', description: 'Processor activity during the check' },
-  { id: 'storage_usage', label: 'Storage space used', description: 'Highest reported storage use' },
+  { id: 'storage_usage', label: 'Storage space used', description: 'Volume recorded by the storage check' },
 ] as const;
 export type TrendMetric = typeof TREND_METRICS[number]['id'];
 export function getTrendStatusColor(status: string) {
@@ -123,7 +123,8 @@ export function buildTrendGroups(sessions: SessionSummary[]) {
 
 export function buildTrendPoints(group: TrendGroup, metric: TrendMetric): TrendPoint[] {
   const points = group.snapshots.map<TrendPoint>(snapshot => {
-    const matches = snapshot.proof.filter(reading => reading.metric_id === metric);
+    const matches = snapshot.proof.filter(reading => reading.metric_id === metric ||
+      metric === 'storage_usage' && /^storage_usage_/.test(reading.metric_id ?? ''));
     const reading = matches.length === 1 ? matches[0] : null;
     const captured = parseSavedTimestamp(reading?.captured_at);
     const view = reading ? getFindingVisual(reading) : null;
@@ -156,7 +157,7 @@ export function buildTrendPoints(group: TrendGroup, metric: TrendMetric): TrendP
 }
 
 export function trendChange(points: TrendPoint[], metric: TrendMetric) {
-  if (metric === 'storage_usage') return 'Drive identity was not saved; individual snapshots only.';
+  if (metric === 'storage_usage') return 'Storage readings can refer to different volumes. Showing individual snapshots only.';
   const latest = points[points.length - 1];
   if (!latest || latest.value === null) return 'The latest saved reading could not be verified.';
   const comparable = points.filter(point => point.segment !== null && point.segment === latest.segment);

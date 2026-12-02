@@ -1,11 +1,54 @@
 import { REVIEW_THRESHOLDS, percentReviewStatus } from './reviewThresholds.ts';
 
+interface VolumeStatusRow {
+  drive?: string;
+  mountpoint?: string;
+  total_gb?: number | null;
+  used_gb?: number | null;
+  free_gb?: number | null;
+  usage_percent?: number | null;
+}
+
+const volumeLetter = (value?: string | null) => value?.trim().replace(/\\+$/, '').toUpperCase();
+
+export function selectedDriveLabel(drive: { media_type?: string | null; bus_type?: string | null; type?: string | null; volumes?: VolumeStatusRow[] }) {
+  const media = drive.media_type?.trim().toUpperCase();
+  const bus = drive.bus_type?.trim();
+  const type = media === 'SSD' || media === 'HDD' || media === 'SCM' ? [bus, media].filter(Boolean).join(' ') : drive.type?.trim();
+  const letters = (drive.volumes ?? []).map(volume => volumeLetter(volume.drive)).filter(Boolean).join(', ');
+  return [type && !/^(unknown|not available)$/i.test(type) ? type : '', letters].filter(Boolean).join(' · ');
+}
+
+function volumeFreeGb(row: VolumeStatusRow): number | null {
+  if (typeof row.free_gb === 'number' && Number.isFinite(row.free_gb) && row.free_gb >= 0) return row.free_gb;
+  if (typeof row.total_gb === 'number' && Number.isFinite(row.total_gb) && row.total_gb > 0 &&
+      typeof row.used_gb === 'number' && Number.isFinite(row.used_gb) && row.used_gb >= 0 && row.used_gb <= row.total_gb) {
+    return row.total_gb - row.used_gb;
+  }
+  return null;
+}
+
 export function storageReviewStatus(stats?: {
-  all_disks?: Array<{ usage_percent?: number | null }>;
-  storage_drives?: Array<{ usage_percent?: number | null }>;
+  windows_volume?: string | null;
+  all_disks?: VolumeStatusRow[];
+  storage_drives?: Array<{ usage_percent?: number | null; size_gb?: number | null; used_gb?: number | null }>;
   disk?: { total_gb?: number; usage_percent?: number | null };
 } | null): 'unknown' | 'high' | 'normal' {
-  const rows = stats?.all_disks?.length ? stats.all_disks : stats?.storage_drives?.length ? stats.storage_drives
+  if (stats?.all_disks?.length) {
+    const rows = stats.all_disks;
+    const systemDrive = volumeLetter(stats.windows_volume) ?? 'C:';
+    const isSystemVolume = (row: VolumeStatusRow) => volumeLetter(row.drive ?? row.mountpoint) === systemDrive;
+    const hasSystemVolume = rows.some(isSystemVolume);
+    const statuses = rows.map((row) => {
+      const base = percentReviewStatus(row.usage_percent, REVIEW_THRESHOLDS.storage);
+      if (base !== 'high' || !hasSystemVolume || isSystemVolume(row)) return base;
+      const usage = row.usage_percent ?? 0;
+      const freeGb = volumeFreeGb(row);
+      return usage >= 90 && (freeGb === null || freeGb < 25) ? 'high' : 'normal';
+    });
+    return statuses.includes('high') ? 'high' : statuses.includes('unknown') ? 'unknown' : 'normal';
+  }
+  const rows = stats?.storage_drives?.length ? stats.storage_drives
     : stats?.disk?.total_gb && stats.disk.total_gb > 0 ? [stats.disk] : [];
   const statuses = rows.map(row => percentReviewStatus(row.usage_percent, REVIEW_THRESHOLDS.storage));
   return statuses.includes('high') ? 'high' : !statuses.length || statuses.includes('unknown') ? 'unknown' : 'normal';

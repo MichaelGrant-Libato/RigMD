@@ -9,7 +9,8 @@ export function readingTone(status?: string) {
 }
 
 export function readingPercent(reading: DiagnosticReading): number | null {
-  if (!['cpu_usage', 'memory_usage', 'storage_usage', 'battery_charge'].includes(reading.metric_id ?? '')) return null;
+  if (!['cpu_usage', 'memory_usage', 'battery_charge'].includes(reading.metric_id ?? '') &&
+    !/^storage_usage(?:_|$)/.test(reading.metric_id ?? '')) return null;
   const match = /^(\d+(?:\.\d+)?)%(?:\s|$)/.exec(reading.value ?? '');
   const number = match ? Number(match[1]) : NaN;
   return Number.isFinite(number) && number >= 0 && number <= 100 ? number : null;

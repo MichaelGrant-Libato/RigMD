@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using RigMD.Application.Contracts.Autonomy;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
+using RigMD.Application.Services;
 
 namespace RigMD.Infrastructure.Remediation.Tools.Diagnostic;
 
@@ -98,6 +99,9 @@ public class InspectStorageHealthTool : IRigMdAgentTool
             chromeCacheStats.Bytes +
             edgeCacheStats.Bytes;
 
+        var evaluation = StorageVolumePolicy.Evaluate(volumes, drives);
+        var focusVolume = evaluation.TriggerVolume ?? evaluation.PrimaryVolume;
+
         var payload = new
         {
             primaryStorageType = _storageProvider.GetPrimaryStorageType(),
@@ -118,6 +122,14 @@ public class InspectStorageHealthTool : IRigMdAgentTool
                 freeGb = Math.Round(Math.Max(0, v.TotalGb - v.UsedGb), 2),
                 usagePercent = Math.Round(v.UsagePercent, 1)
             }),
+            evaluatedVolume = focusVolume != null ? new
+            {
+                drive = focusVolume.Drive,
+                usagePercent = Math.Round(evaluation.EffectiveUsagePercent, 1),
+                freeGb = evaluation.FreeGb,
+                isElevated = evaluation.IsElevated,
+                isCritical = evaluation.EffectiveUsagePercent >= StorageVolumePolicy.CriticalUsagePercent
+            } : null,
             reclaimableCaches = new
             {
                 userTemp = new { path = userTempPath, fileCount = userTempStats.FileCount, sizeMb = Math.Round(userTempStats.Bytes / (1024.0 * 1024.0), 2) },
@@ -129,9 +141,11 @@ public class InspectStorageHealthTool : IRigMdAgentTool
             }
         };
 
-        var primaryVol = volumes.FirstOrDefault();
-        var volSummary = primaryVol != null
-            ? $"{primaryVol.Drive} at {primaryVol.UsagePercent:F1}% used ({Math.Max(0, primaryVol.TotalGb - primaryVol.UsedGb):F1} GB free)"
+        var volSummary = focusVolume != null
+            ? $"{focusVolume.Drive} at {evaluation.EffectiveUsagePercent:F1}% used ({(evaluation.FreeGb ?? Math.Max(0, focusVolume.TotalGb - focusVolume.UsedGb)):F1} GB free)" +
+              (evaluation.EffectiveUsagePercent >= StorageVolumePolicy.CriticalUsagePercent
+                  ? " [critically low free space]"
+                  : evaluation.IsElevated ? " [elevated utilization]" : string.Empty)
             : $"{volumes.Count} volume(s)";
 
         var summary =

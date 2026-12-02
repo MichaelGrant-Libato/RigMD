@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Xml.Linq;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
+using RigMD.Application.Services;
 
 namespace RigMD.Infrastructure.Windows;
 
@@ -112,12 +113,15 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
         var deviceErrors = GetDeviceErrors(out var deviceErrorsAvailable);
 
         var displayCount = _displayProvider.GetConnectedDisplays();
+        var ramStats = _memoryProvider.GetMemoryStats();
         var profile = new HardwareProfileDto
         {
             DeviceName = _osProvider.GetDeviceName(),
+            SystemModel = _osProvider.GetSystemModel(),
             DeviceType = deviceType,
             OsVersion = _osProvider.GetOsVersion(),
             SystemAge = _osProvider.GetSystemAge(),
+            PendingRebootRequired = diagnostic ? _osProvider.IsPendingReboot() : null,
             ChipsetDriver = _motherboardProvider.GetChipsetDriver(),
             PrimaryStorageType = _storageProvider.GetPrimaryStorageType(),
             ActivePowerPlan = _powerProvider.GetActivePowerPlan(),
@@ -134,14 +138,22 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
             
             StorageDrives = storageDrives,
             AllDisks = allDisks,
+            DiskIo = diagnostic ? _storageProvider.GetDiskIoStats() : null,
             
             ProcessInsights = _processProvider.GetProcessInsights(),
             StabilityEvents = diagnostic ? GetStabilityEvents() : new(),
-            Ram = _memoryProvider.GetMemoryStats(),
+            Ram = ramStats,
             Presence = presence
         };
         // Long inventory/network queries must not publish an earlier activity reading as current.
-        _cpuProvider.RefreshActivity(cpuStats);
+        if (diagnostic)
+        {
+            _cpuProvider.RefreshSustainedActivity(cpuStats, ramStats);
+        }
+        else
+        {
+            _cpuProvider.RefreshActivity(cpuStats);
+        }
         return profile;
     }
 
@@ -221,15 +233,22 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
                 var errorCode = obj["ConfigManagerErrorCode"] != null ? Convert.ToUInt32(obj["ConfigManagerErrorCode"]) : 0;
                 var status = obj["Status"]?.ToString() ?? "";
 
-                errors.Add(new DeviceErrorDto
+                var error = new DeviceErrorDto
                 {
                     Name = name,
                     DeviceId = deviceId,
                     PnpClass = obj["PNPClass"]?.ToString() ?? string.Empty,
                     ClassGuid = obj["ClassGuid"]?.ToString() ?? string.Empty,
                     ErrorCode = errorCode,
-                    Description = $"Device reported error code {errorCode}. Status: {status}"
-                });
+                    ErrorCategory = DeviceErrorClassifier.ClassifyCategory(errorCode),
+                    ErrorMeaning = DeviceErrorClassifier.GetErrorMeaning(errorCode),
+                    HardwareHint = DeviceErrorClassifier.ExtractHardwareHint(deviceId)
+                };
+                error.Description = DeviceErrorClassifier.Describe(error);
+                if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "Error", StringComparison.OrdinalIgnoreCase))
+                    error.Description += $" Status: {status}.";
+
+                errors.Add(error);
             }
             available = true;
         }
@@ -255,7 +274,7 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
         var applicationQuery =
             $"*[System[((EventID=1000 and Provider[@Name='Application Error']) or (EventID=1001 and Provider[@Name='Windows Error Reporting']) or (EventID=1002 and Provider[@Name='Application Hang']) or (EventID=1026 and Provider[@Name='.NET Runtime'])) and TimeCreated[timediff(@SystemTime) <= {timeDiffMs}]]]";
         var systemQuery =
-            $"*[System[((EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or (EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or (EventID=6008 and Provider[@Name='EventLog'])) and TimeCreated[timediff(@SystemTime) <= {timeDiffMs}]]]";
+            $"*[System[({BugcheckEventSelector}) and TimeCreated[timediff(@SystemTime) <= {timeDiffMs}]]]";
 
         var warnings = new List<string>();
 
@@ -333,58 +352,7 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
                 return events;
             }
 
-            var wrappedXml = $"<Events>{stdout}</Events>";
-            var doc = XDocument.Parse(wrappedXml);
-            XNamespace ns = "http://schemas.microsoft.com/win/2004/08/events/event";
-
-            foreach (var ev in doc.Root?.Elements(ns + "Event") ?? Enumerable.Empty<XElement>())
-            {
-                var sys = ev.Element(ns + "System");
-                var renderingInfo = ev.Element(ns + "RenderingInfo");
-
-                var providerName = sys?.Element(ns + "Provider")?.Attribute("Name")?.Value ?? "Unknown";
-                var eventIdText = sys?.Element(ns + "EventID")?.Value ?? "0";
-                var levelCode = sys?.Element(ns + "Level")?.Value ?? "0";
-                var timeCreatedText = sys?.Element(ns + "TimeCreated")?.Attribute("SystemTime")?.Value ?? string.Empty;
-                var message = renderingInfo?.Element(ns + "Message")?.Value;
-
-                if (string.IsNullOrWhiteSpace(message))
-                {
-                    var dataItems = ev.Element(ns + "EventData")?
-                        .Elements(ns + "Data")
-                        .Select(d => d.Value)
-                        .Where(v => !string.IsNullOrWhiteSpace(v))
-                        .Take(6)
-                        .ToList();
-
-                    if (dataItems != null && dataItems.Count > 0)
-                    {
-                        message = string.Join(" | ", dataItems);
-                    }
-                }
-
-                if (!string.IsNullOrWhiteSpace(message) && message.Length > 320)
-                {
-                    message = message[..320] + "...";
-                }
-
-                events.Add(new WindowsEventSummaryDto
-                {
-                    TimeUtc = DateTimeOffset.TryParse(timeCreatedText, out var parsedTime)
-                        ? parsedTime.ToUniversalTime()
-                        : null,
-                    Level = levelCode switch
-                    {
-                        "1" => "Critical",
-                        "2" => "Error",
-                        "3" => "Warning",
-                        _ => $"Level {levelCode}"
-                    },
-                    Provider = providerName,
-                    EventId = int.TryParse(eventIdText, out var parsedEventId) ? parsedEventId : 0,
-                    Message = message ?? "(No rendered message)"
-                });
-            }
+            return ParseRenderedEventsXml(stdout);
         }
         catch (Exception ex)
         {
@@ -392,6 +360,83 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
         }
 
         return events;
+    }
+
+    internal static List<WindowsEventSummaryDto> ParseRenderedEventsXml(string stdout)
+    {
+        var events = new List<WindowsEventSummaryDto>();
+        if (string.IsNullOrWhiteSpace(stdout))
+            return events;
+
+        var wrappedXml = $"<Events>{stdout}</Events>";
+        var doc = XDocument.Parse(wrappedXml);
+        XNamespace ns = "http://schemas.microsoft.com/win/2004/08/events/event";
+
+        foreach (var ev in doc.Root?.Elements(ns + "Event") ?? Enumerable.Empty<XElement>())
+        {
+            var sys = ev.Element(ns + "System");
+            var renderingInfo = ev.Element(ns + "RenderingInfo");
+
+            var providerName = sys?.Element(ns + "Provider")?.Attribute("Name")?.Value ?? "Unknown";
+            var eventIdText = sys?.Element(ns + "EventID")?.Value ?? "0";
+            var eventId = int.TryParse(eventIdText, out var parsedEventId) ? parsedEventId : 0;
+            var levelCode = sys?.Element(ns + "Level")?.Value ?? "0";
+            var timeCreatedText = sys?.Element(ns + "TimeCreated")?.Attribute("SystemTime")?.Value ?? string.Empty;
+            var eventDataElements = ev.Element(ns + "EventData")?.Elements(ns + "Data").ToList() ?? [];
+
+            if (IsCleanPowerButtonEvent41(providerName, eventId, eventDataElements))
+                continue;
+
+            var message = renderingInfo?.Element(ns + "Message")?.Value;
+
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                var dataItems = eventDataElements
+                    .Select(d => d.Value)
+                    .Where(v => !string.IsNullOrWhiteSpace(v))
+                    .Take(6)
+                    .ToList();
+
+                if (dataItems.Count > 0)
+                    message = string.Join(" | ", dataItems);
+            }
+
+            message = FormatSystemStabilityEventMessage(providerName, eventId, eventDataElements, message);
+
+            if (!string.IsNullOrWhiteSpace(message) && message.Length > 320)
+                message = message[..320] + "...";
+
+            events.Add(new WindowsEventSummaryDto
+            {
+                TimeUtc = DateTimeOffset.TryParse(timeCreatedText, out var parsedTime)
+                    ? parsedTime.ToUniversalTime()
+                    : null,
+                Level = levelCode switch
+                {
+                    "1" => "Critical",
+                    "2" => "Error",
+                    "3" => "Warning",
+                    _ => $"Level {levelCode}"
+                },
+                Provider = providerName,
+                EventId = eventId,
+                Message = message ?? "(No rendered message)"
+            });
+        }
+
+        return events;
+    }
+
+    private static ulong? ReadEventDataUInt64(IReadOnlyList<XElement> dataElements, string name)
+    {
+        var text = dataElements
+            .FirstOrDefault(d => string.Equals(d.Attribute("Name")?.Value, name, StringComparison.OrdinalIgnoreCase))
+            ?.Value?.Trim();
+        if (string.IsNullOrEmpty(text))
+            return null;
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return ulong.TryParse(text[2..], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hex) ? hex : null;
+        return ulong.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var num) ? num : null;
     }
 
     private static bool IsApplicationCrashEvent(WindowsEventSummaryDto ev)
@@ -415,12 +460,65 @@ public class WindowsSystemProfileService : IWindowsSystemProfileService
         var provider = ev.Provider ?? string.Empty;
         var message = ev.Message ?? string.Empty;
 
-        return ev.EventId is 41 or 1001 or 6008 ||
+        return ev.EventId is 41 or 1001 or 6008 or 4101 or 18 or 19 or 20 ||
                provider.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase) ||
                provider.Contains("BugCheck", StringComparison.OrdinalIgnoreCase) ||
                provider.Contains("EventLog", StringComparison.OrdinalIgnoreCase) ||
+               provider.Contains("WHEA-Logger", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(provider, "Display", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("bugcheck", StringComparison.OrdinalIgnoreCase) ||
                message.Contains("unexpected shutdown", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal const string BugcheckEventSelector =
+        "(EventID=41 and Provider[@Name='Microsoft-Windows-Kernel-Power']) or " +
+        "(EventID=1001 and (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck'])) or " +
+        "(EventID=6008 and Provider[@Name='EventLog']) or " +
+        "(EventID=4101 and Provider[@Name='Display']) or " +
+        "((EventID=18 or EventID=19 or EventID=20) and Provider[@Name='Microsoft-Windows-WHEA-Logger'])";
+
+    internal static bool IsBugcheckOrHardwareStabilityProviderEvent(string provider, string eventId)
+    {
+        bool Is(string name) => string.Equals(provider, name, StringComparison.OrdinalIgnoreCase);
+        return (eventId == "41" && Is("Microsoft-Windows-Kernel-Power")) ||
+            (eventId == "1001" && (Is("Microsoft-Windows-WER-SystemErrorReporting") || Is("BugCheck"))) ||
+            (eventId == "6008" && Is("EventLog")) ||
+            (eventId == "4101" && Is("Display")) ||
+            ((eventId == "18" || eventId == "19" || eventId == "20") && Is("Microsoft-Windows-WHEA-Logger"));
+    }
+
+    internal static bool IsCleanPowerButtonEvent41(
+        string providerName,
+        int eventId,
+        IReadOnlyList<XElement> eventDataElements)
+    {
+        // Exclude intentional forced power-button holds (Event 41 with BugcheckCode=0 and PowerButtonTimestamp>0).
+        if (eventId != 41 || !providerName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var bugcheckCode = ReadEventDataUInt64(eventDataElements, "BugcheckCode");
+        var powerButtonTs = ReadEventDataUInt64(eventDataElements, "PowerButtonTimestamp");
+        return bugcheckCode == 0 && powerButtonTs is > 0;
+    }
+
+    internal static string? FormatSystemStabilityEventMessage(
+        string providerName,
+        int eventId,
+        IReadOnlyList<XElement> eventDataElements,
+        string? message)
+    {
+        if (eventId == 41 && providerName.Contains("Kernel-Power", StringComparison.OrdinalIgnoreCase))
+        {
+            var bugcheckCode = ReadEventDataUInt64(eventDataElements, "BugcheckCode");
+            return bugcheckCode is > 0
+                ? $"Kernel-Power (Event 41, BugCheck 0x{bugcheckCode.Value:X}): {message ?? "System rebooted without a clean shutdown."}"
+                : $"Unexpected power loss without bugcheck code (Event 41): {message ?? "Power interrupted."}";
+        }
+        if (eventId == 4101 && string.Equals(providerName, "Display", StringComparison.OrdinalIgnoreCase))
+            return $"Display driver timeout and recovery (TDR Event 4101): {message ?? "Display driver stopped responding and successfully recovered."}";
+        if (eventId is 18 or 19 or 20 && providerName.Contains("WHEA-Logger", StringComparison.OrdinalIgnoreCase))
+            return $"Hardware error reported (WHEA Event {eventId}): {message ?? "Processor or hardware bus error logged."}";
+        return message;
     }
 
     private static void TryKill(Process process)

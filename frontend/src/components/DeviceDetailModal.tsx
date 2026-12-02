@@ -2,16 +2,17 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Cpu, MemoryStick, HardDrive, Monitor, Wifi, Activity, Battery, Zap } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, isCurrent, latestDeviceSample, measurement, trafficScale, type DeviceFeed, type DeviceSample } from '../lib/deviceTelemetry';
-import { memorySlotSummary } from '../lib/hardwareInventory';
+import { chartReadings, formatAdapterLinkSpeed, formatMeasurement, isCurrent, latestDeviceSample, latestGpuSample, measurement, trafficScale, type DeviceFeed, type DeviceSample } from '../lib/deviceTelemetry';
+import { cleanHardwareIdentity, memorySlotSummary } from '../lib/hardwareInventory';
 import { formatTemperature, gpuTemperatureReading, selectedCpuTemperature } from '../lib/temperatureTelemetry';
+import { selectedDriveLabel } from '../lib/storageTelemetry';
 import type { HardwareStats } from '../types/rigmd';
 import { AppActivityPanel, BatteryHealthPanel, ConnectionTestPanel, DriveHealthPanel } from './DeviceDiagnosticPanels';
 import InstalledAppsPanel from './InstalledAppsPanel';
 import SystemInventoryPanel from './SystemInventoryPanel';
 
 const storageViews = [['overview', 'Overview'], ['apps', 'Installed apps'], ['drivers', 'Drivers'], ['services', 'Services']] as const;
-type StorageView = typeof storageViews[number][0];
+export type StorageView = typeof storageViews[number][0];
 
 export type HardwareType = 'CPU' | 'Memory' | 'Storage' | 'GPU' | 'Network' | 'OS' | 'Device' | 'Battery' | 'Power';
 
@@ -22,6 +23,7 @@ interface DeviceDetailModalProps {
   stats: HardwareStats | null;
   feed?: DeviceFeed;
   onMemoryCheck?: () => void;
+  initialStorageView?: StorageView;
 }
 
 function text(value?: string | null) {
@@ -98,10 +100,10 @@ function ActivityChart({ title, label, now, color, rows, upperBound, ticks }: {
   );
 }
 
-export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats, feed, onMemoryCheck }: DeviceDetailModalProps) {
+export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats, feed, onMemoryCheck, initialStorageView = 'overview' }: DeviceDetailModalProps) {
   const [selectedDiskIndex, setSelectedDiskIndex] = useState(0);
   const [selectedGpuId, setSelectedGpuId] = useState('');
-  const [storageView, setStorageView] = useState<StorageView>('overview');
+  const [storageView, setStorageView] = useState<StorageView>(initialStorageView);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const availableStorage = stats?.storage_drives;
@@ -110,8 +112,8 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
     if (!isOpen) return;
     setSelectedDiskIndex(0);
     setSelectedGpuId('');
-    setStorageView('overview');
-  }, [isOpen, hardwareType]);
+    setStorageView(hardwareType === 'Storage' ? initialStorageView : 'overview');
+  }, [isOpen, hardwareType, initialStorageView]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -147,12 +149,14 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
     measurement(value, ceiling) === null ? (warmingUp ? 'Collecting…' : 'Not available') : formatMeasurement(value, unit, digits, zero);
   const cpuUsage = isCurrent(latest?.cpuUsageCapturedAtUtc, now) ? measurement(latest?.cpuUsagePercent, 100) : null;
   const cpuTemp = selectedCpuTemperature(stats.cpu, latest ?? (waiting ? undefined : {}), now);
-  const recentAdapters = [...samples].reverse().find(sample => sample.gpuAdapters?.length)?.gpuAdapters;
-  const adapters = latest?.gpuAdapters?.length ? latest.gpuAdapters : recentAdapters ?? stats.gpu.adapters ?? [];
+  const gpuSamples = feed?.gpuSamples ?? samples;
+  const latestGraphics = latestGpuSample(feed);
+  const recentAdapters = [...gpuSamples].reverse().find(sample => sample.gpuAdapters?.length)?.gpuAdapters;
+  const adapters = latestGraphics?.gpuAdapters?.length ? latestGraphics.gpuAdapters : recentAdapters ?? stats.gpu.adapters ?? [];
   const inventoryMatches = adapters.filter(adapter => adapter.name.trim().toLowerCase() === stats.gpu.name.trim().toLowerCase());
   const gpu = adapters.find(adapter => adapter.id === (selectedGpuId || stats.gpu.adapter_id))
     ?? (inventoryMatches.length === 1 ? inventoryMatches[0] : adapters[0]);
-  const gpuLive = latest?.gpuAdapters?.find(adapter => adapter.id === gpu?.id);
+  const gpuLive = latestGraphics?.gpuAdapters?.find(adapter => adapter.id === gpu?.id);
   const gpuUsage = isCurrent(gpuLive?.capturedAtUtc, now) ? measurement(gpuLive?.usagePercent, 100) : null;
   const gpuMemoryFresh = isCurrent(gpuLive?.memoryCapturedAtUtc, now);
   const temperatureAdapter = gpuLive ?? (waiting ? gpu : undefined);
@@ -227,12 +231,13 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
         </label>
       )}
       <ActivityChart title="GPU activity · Last 60 seconds" label={utilization} now={now} color="#34d399" upperBound={100}
-        rows={chartReadings(samples, now, sample => {
+        rows={chartReadings(gpuSamples, now, sample => {
           const adapter = sample.gpuAdapters?.find(row => row.id === gpu?.id);
           return { value: measurement(adapter?.usagePercent, 100), timestamp: adapter?.capturedAtUtc ?? null };
         })} />
       <Details>
-        <Field label="Utilization" value={utilization} />
+        <Field label="Utilization" value={utilization}
+          title={gpuUsage !== null ? 'Busiest engine · Read at ' + timestamp(gpuLive?.capturedAtUtc) : undefined} />
         <Field label="Dedicated memory" value={usedMemory(gpuLive?.dedicatedUsedGb, gpu?.dedicatedMemoryGb)} />
         <Field label="Shared memory" value={usedMemory(gpuLive?.sharedUsedGb, gpu?.sharedMemoryGb)} />
         <Field label="Temperature" value={formatTemperature(gpuTemp?.celsius)}
@@ -245,7 +250,7 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
   } else if (hardwareType === 'Storage') {
     Icon = HardDrive;
     title = 'Storage';
-    subtitle = text(stats.storage_type);
+    subtitle = storageView === 'overview' && disk ? selectedDriveLabel(disk) || text(disk.model) : '';
     const active = liveValue(diskLive?.activeTimePercent, '% active', 1, 'Idle', 100);
     const diskMedia = disk?.media_type && disk.media_type !== 'Fixed hard disk media' ? disk.media_type : null;
     content = storageView === 'apps' ? <InstalledAppsPanel />
@@ -282,7 +287,8 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
             <Field label="Volume free space" value={formatMeasurement(volumeFree, ' GB', 1, 'Full')} />
             <Field label="Activity measured" value={timestamp(diskLive?.capturedAtUtc)} />
           </Details>
-          {disk.disk_index != null && <DriveHealthPanel key={disk.disk_index} number={disk.disk_index} model={disk.model} />}
+          {disk.disk_index != null && <DriveHealthPanel key={`${disk.disk_index}-${disk.health_identity ?? disk.model}`}
+            number={disk.disk_index} model={disk.model} identity={disk.health_identity} mediaType={diskMedia ?? disk.type} />}
         </> : <p className="text-sm text-slate-400">Storage devices are unavailable.</p>}
     </>;
   } else if (hardwareType === 'Network') {
@@ -304,16 +310,20 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
     </>;
   } else if (hardwareType === 'OS' || hardwareType === 'Device') {
     Icon = Activity;
-    title = hardwareType === 'OS' ? 'Windows' : 'Computer Name';
-    subtitle = text(hardwareType === 'OS' ? stats.os_version : stats.device_name);
+    title = hardwareType === 'OS' ? 'Windows' : 'Device & Computer Name';
+    subtitle = text(hardwareType === 'OS' ? stats.os_version : stats.system_model || stats.device_name);
     content = <Details>
       <Field label="Computer name" value={text(stats.device_name)} />
+      {hardwareType === 'Device' && <Field label="Device model" value={cleanHardwareIdentity(stats.system_model)} />}
       <Field label="Windows edition and build" value={text(stats.os_version)} />
       <Field label="Architecture" value={text(stats.os_architecture)} />
       <Field label="Device type" value={text(stats.device_type)} />
       <Field label="Uptime" value={duration(latest?.uptimeSeconds)} />
       <Field label="Active displays" value={formatMeasurement(stats.connected_displays)} />
-      {hardwareType === 'Device' && <Field label="Motherboard" value={text(stats.chipset_driver)} />}
+      {stats.pending_reboot_required != null && (
+        <Field label="Pending Windows restart" value={stats.pending_reboot_required ? 'Yes — restart recommended' : 'No'} />
+      )}
+      {hardwareType === 'Device' && <Field label="Motherboard" value={cleanHardwareIdentity(stats.chipset_driver)} />}
     </Details>;
   } else if (hardwareType === 'Battery' || hardwareType === 'Power') {
     Icon = hardwareType === 'Battery' ? Battery : Zap;
@@ -361,7 +371,8 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
 
   const collectorName = hardwareType === 'GPU' ? 'Graphics' : hardwareType === 'CPU' ? 'CPU temperature' : hardwareType;
   const showLiveStatus = hardwareType !== 'Storage' || storageView === 'overview';
-  const collectorStatus = showLiveStatus ? latest?.collectorStatus?.find(status => status.name === collectorName) : undefined;
+  const statusSample = hardwareType === 'GPU' ? latestGraphics : latest;
+  const collectorStatus = showLiveStatus ? statusSample?.collectorStatus?.find(status => status.name === collectorName) : undefined;
   const statusLabel = collectorStatus?.state === 'live' ? 'Live'
     : collectorStatus?.state === 'collecting' ? 'Collecting…'
       : collectorStatus?.state === 'timed out' ? 'Reading timed out'
@@ -381,7 +392,7 @@ export default function DeviceDetailModal({ isOpen, onClose, hardwareType, stats
               <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-cyan-400/25 bg-cyan-400/10 text-cyan-300"><Icon size={24} /></div>
               <div className="min-w-0">
                 <h2 id="device-detail-title" className="text-2xl font-bold text-white">{title}</h2>
-                <p className="break-words text-sm text-slate-400">{subtitle}</p>
+                {subtitle && <p className="break-words text-sm text-slate-400">{subtitle}</p>}
               </div>
             </div>
             <button type="button" aria-label="Close device details" onClick={onClose}

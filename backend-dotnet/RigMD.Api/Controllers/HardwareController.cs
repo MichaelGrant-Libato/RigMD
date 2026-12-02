@@ -32,12 +32,15 @@ public class HardwareController : ControllerBase
             return Ok(new
             {
                 device_name = profile.DeviceName,
+                system_model = profile.SystemModel,
                 inventory_captured_at_utc = DateTimeOffset.UtcNow,
                 os_architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
                 os_version = profile.OsVersion,
                 system_age = profile.SystemAge,
+                pending_reboot_required = profile.PendingRebootRequired,
                 chipset_driver = profile.ChipsetDriver,
                 storage_type = profile.PrimaryStorageType,
+                windows_volume = Path.GetPathRoot(Environment.SystemDirectory),
                 storage_drives = profile.StorageDrives.Select(d => new
                 {
                     model = d.Model,
@@ -47,6 +50,7 @@ public class HardwareController : ControllerBase
                     disk_index = d.DiskIndex,
                     media_type = d.MediaType,
                     bus_type = d.BusType,
+                    health_identity = d.HealthIdentity,
                     detection_source = d.DetectionSource,
                     is_failing_smart = d.IsFailingSmart,
                     status = d.IsFailingSmart ? "Storage warning reported" : null,
@@ -69,6 +73,7 @@ public class HardwareController : ControllerBase
                     usage_source = profile.Cpu.UsageSource,
                     usage_captured_at_utc = profile.Cpu.UsageCapturedAtUtc,
                     usage_window_seconds = profile.Cpu.UsageWindowSeconds,
+                    usage_sample_count = profile.Cpu.UsageSampleCount,
                     usage_percent = profile.Cpu.UsageAvailable != false && double.IsFinite(profile.Cpu.UsagePercent) && profile.Cpu.UsagePercent is >= 0 and <= 100
                         ? (double?)profile.Cpu.UsagePercent : null,
                     cores = Positive(profile.Cpu.Cores),
@@ -118,6 +123,13 @@ public class HardwareController : ControllerBase
                 device_type = profile.DeviceType,
                 active_power_plan = profile.ActivePowerPlan,
                 connected_displays = profile.ConnectedDisplays,
+                disk_io = profile.DiskIo != null ? new
+                {
+                    query_succeeded = profile.DiskIo.QuerySucceeded,
+                    active_time_percent = profile.DiskIo.ActiveTimePercent,
+                    avg_queue_length = profile.DiskIo.AvgQueueLength,
+                    busiest_disk = profile.DiskIo.BusiestDiskName
+                } : null,
                 volume_space = volumeTotal > 0 ? new { free_gb = volumeTotal - volumeUsed, usage_percent = 100 * volumeUsed / volumeTotal } : null,
                 battery = profile.Battery is { HasBattery: true } ? new
                 {
@@ -136,6 +148,7 @@ public class HardwareController : ControllerBase
                     has_default_gateway = profile.Network.HasDefaultGateway,
                     has_dns_servers = profile.Network.HasDnsServers,
                     dns_resolution_succeeded = profile.Network.DnsResolutionSucceeded,
+                    https_reachable = profile.Network.HttpsReachable,
                     is_wifi = profile.Network.IsWifi,
                     wifi_signal_strength = profile.Network.WifiSignalStrength,
                     mac_address = profile.Network.MacAddress,
@@ -186,8 +199,20 @@ public class HardwareController : ControllerBase
                 {
                     name = e.Name,
                     device_id = e.DeviceId,
+                    pnp_class = e.PnpClass,
                     error_code = e.ErrorCode,
-                    description = e.Description
+                    error_category = string.IsNullOrWhiteSpace(e.ErrorCategory)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.ClassifyCategory(e.ErrorCode)
+                        : e.ErrorCategory,
+                    error_meaning = string.IsNullOrWhiteSpace(e.ErrorMeaning)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.GetErrorMeaning(e.ErrorCode)
+                        : e.ErrorMeaning,
+                    hardware_hint = string.IsNullOrWhiteSpace(e.HardwareHint)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.ExtractHardwareHint(e.DeviceId)
+                        : e.HardwareHint,
+                    description = string.IsNullOrWhiteSpace(e.Description)
+                        ? RigMD.Application.Services.DeviceErrorClassifier.Describe(e)
+                        : e.Description
                 })
             });
         }

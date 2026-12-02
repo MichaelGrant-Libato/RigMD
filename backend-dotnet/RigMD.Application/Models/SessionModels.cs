@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 
 namespace RigMD.Application.Models;
 
-public sealed record DriveHealthTarget(int Number, string Model, double SizeGb, string[] Volumes);
+public sealed record DriveHealthTarget(int Number, string Model, double SizeGb, string[] Volumes,
+    string? HealthIdentity = null, string? Type = null);
 
 public class DiagnosticSessionDto
 {

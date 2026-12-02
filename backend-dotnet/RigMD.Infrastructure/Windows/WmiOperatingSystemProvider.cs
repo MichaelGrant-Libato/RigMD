@@ -175,4 +175,51 @@ public class WmiOperatingSystemProvider : IOperatingSystemProvider
 
         return $"~{years} years ({dateFormatted})";
     }
+
+    public string? GetSystemModel()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem");
+            searcher.Options.Timeout = TimeSpan.FromSeconds(2);
+            foreach (ManagementObject obj in searcher.Get())
+            using (obj)
+            {
+                var combined = HardwareIdentitySanitizer.CombineVendorAndModel(
+                    obj["Manufacturer"]?.ToString(),
+                    obj["Model"]?.ToString());
+                if (!string.IsNullOrWhiteSpace(combined))
+                    return combined;
+            }
+        }
+        catch
+        {
+            // Ignore WMI query failure.
+        }
+
+        return null;
+    }
+
+    public bool? IsPendingReboot()
+    {
+        try
+        {
+            using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                Microsoft.Win32.RegistryHive.LocalMachine,
+                Environment.Is64BitOperatingSystem
+                    ? Microsoft.Win32.RegistryView.Registry64
+                    : Microsoft.Win32.RegistryView.Default);
+
+            using var cbsKey = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending", writable: false);
+            using var wuKey = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired", writable: false);
+            return HasPendingRebootFlags(cbsKey != null, wuKey != null);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool HasPendingRebootFlags(bool cbsRebootPending, bool windowsUpdateRebootRequired) =>
+        cbsRebootPending || windowsUpdateRebootRequired;
 }

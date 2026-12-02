@@ -1,3 +1,4 @@
+using System.Globalization;
 using RigMD.Application.Models;
 using RigMD.Application.Services.Autonomy;
 
@@ -78,7 +79,7 @@ internal static class ScannerEvidencePolicy
         foreach (var reading in proof)
         {
             reading.EvidenceKind = ReadingEvidence.Kind(reading.MetricId, reading.Status);
-            reading.RuleVersion = ReadingEvidence.RuleVersion;
+            reading.RuleVersion = ReadingEvidence.Version(reading.MetricId);
         }
         var warnings = proof.Where(p => p.Status is "high" or "elevated" or "still needs attention").ToArray();
         var missing = proof.Where(p => p.Status == "unknown").ToArray();
@@ -103,10 +104,13 @@ internal static class ScannerEvidencePolicy
                 "Elevated CPU Utilization" => "Review active processes in Task Manager and recheck over time. High activity can be normal for the workload; it does not establish processor damage.",
                 "Thermal condition" => "Review the device maker's temperature limits, vents and cooling guidance. RigMD cannot repair a physical cooling fault; seek a hardware inspection if overheating symptoms persist.",
                 "Device status warning" => "Review each affected device and its exact Device Manager code. Follow the code-specific Windows or device-maker guidance; this does not by itself identify a driver conflict.",
-                "Elevated Storage Utilization" => "Review free space on the affected volumes and preview optional cleanup. Capacity use is not disk activity, a boot-time measurement or proof of drive failure.",
+                "Elevated Storage Utilization" => IsCriticalStorage(input, warnings)
+                    ? "Free space is critically low (90%+ used). Review free space on the affected volume immediately, preview optional cleanup, or remove large unused files. Capacity use is not disk activity, a boot-time measurement or proof of drive failure."
+                    : "Review free space on the affected volumes and preview optional cleanup. Capacity use is not disk activity, a boot-time measurement or proof of drive failure.",
                 "Network issue" => "Review adapter, address, route and address-lookup results separately. Check the affected service too; a failed ICMP probe alone does not confirm an internet outage.",
                 "Low battery charge" => "Connect a suitable power supply if needed. To investigate wear or rapid drain, review a Windows battery report and measurements over time; charge alone cannot establish either.",
                 "Application crash history requires review" or "System crash or stop error requires review" => "Review matching records, times, affected apps and stop codes in Reliability Monitor. A historical record is not a confirmed cause or an ongoing fault; an unchanged old event cannot verify a repair.",
+                "OS performance degradation" => "Review heavy background processes, active disk I/O contention, processor power limits, and any pending Windows restarts before choosing an action.",
                 _ => "Review each highlighted reading before choosing an action."
             };
         if (warnings.Length > 1) next += " Review the other highlighted readings too; an action for one warning may not address the others.";
@@ -124,18 +128,40 @@ internal static class ScannerEvidencePolicy
     private static string Category(AutomaticDiagnosisProof[] warnings, string original, string scenario)
     {
         bool Has(string id) => warnings.Any(p => p.MetricId == id);
+        bool HasNonMissingDriverDeviceError() => warnings.Any(p =>
+            p.MetricId.StartsWith("device_error_", StringComparison.Ordinal) &&
+            !p.Value.Equals("Device Manager code 28", StringComparison.OrdinalIgnoreCase));
+        bool HasAnyDeviceError() => warnings.Any(p => p.MetricId.StartsWith("device_error_", StringComparison.Ordinal));
+
         if (Has("storage_health")) return "Storage health behavior";
-        if (warnings.Any(p => p.MetricId.StartsWith("device_error_"))) return "Device status warning";
+        if (HasNonMissingDriverDeviceError()) return "Device status warning";
         if (Has("cpu_temperature") || Has("gpu_temperature") || Has("cpu_throttling")) return "Thermal condition";
         if (Has("application_crash_history")) return "Application crash history requires review";
         if (Has("system_crash_history")) return "System crash or stop error requires review";
         if (scenario == "app-crashes") return "Application stability risk needs review";
         if (scenario == "blue-screen-crash") return "System crash or stop error requires review";
-        if (Has("memory_usage") || Has("memory_app_warning")) return "High Memory Pressure";
+        if (Has("memory_usage") || Has("memory_app_warning") || Has("memory_commit")) return "High Memory Pressure";
         if (Has("cpu_usage")) return "Elevated CPU Utilization";
-        if (Has("storage_usage")) return "Elevated Storage Utilization";
+        if (warnings.Any(p => StorageVolumePolicy.IsUsageMetric(p.MetricId))) return "Elevated Storage Utilization";
+        if (Has("disk_io_activity") || Has("cpu_clock_throttle") || Has("os_pending_reboot")) return "OS performance degradation";
         if (warnings.Any(p => p.MetricId.StartsWith("network_"))) return "Network issue";
+        if (HasAnyDeviceError()) return "Device status warning";
         if (Has("battery_charge")) return "Low battery charge";
         return original == "No Active Issue Detected" ? "Measured warning requires review" : original;
+    }
+
+    private static bool IsCriticalStorage(AutomaticDiagnosisInput input, IReadOnlyCollection<AutomaticDiagnosisProof> warnings)
+    {
+        if (StorageVolumePolicy.Evaluate(input.Hardware).EffectiveUsagePercent >= StorageVolumePolicy.CriticalUsagePercent)
+            return true;
+
+        return warnings.Any(p =>
+            p.MetricId.StartsWith("storage_usage", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(
+                p.Value.Split('%', StringSplitOptions.TrimEntries)[0],
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var pct) &&
+            pct >= StorageVolumePolicy.CriticalUsagePercent);
     }
 }

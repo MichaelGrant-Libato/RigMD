@@ -13,23 +13,59 @@ public class TelemetryBackgroundService(
     TelemetrySubscriptions subscriptions,
     ILogger<TelemetryBackgroundService> logger) : BackgroundService
 {
+    private static readonly TimeSpan GpuInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan GpuFreshness = TimeSpan.FromSeconds(5);
     private readonly Dictionary<string, WindowsCounterQuery> _diskCounters = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, NetworkBaseline> _networkBaselines = new(StringComparer.OrdinalIgnoreCase);
+    private GpuSample? _latestGpu;
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(PublishGpuAsync(stoppingToken), PublishDeviceAsync(stoppingToken));
+
+    private async Task PublishGpuAsync(CancellationToken stoppingToken)
+    {
+        DateTimeOffset? lastReadAt = null;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await subscriptions.WaitAsync(stoppingToken);
+            var started = Stopwatch.GetTimestamp();
+            IReadOnlyList<GpuAdapterReading> adapters = [];
+            try
+            {
+                adapters = await Task.Run(() => hardwareMonitor.Value.SampleGpuAdapters(), stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) { logger.LogDebug(ex, "Graphics collector did not return a reading"); }
+
+            var captured = DateTimeOffset.UtcNow;
+            var timedOut = Stopwatch.GetElapsedTime(started) > GpuFreshness;
+            if (timedOut) adapters = [];
+            if (adapters.Count > 0) lastReadAt = captured;
+            var status = new TelemetryCollectorStatus("Graphics", timedOut ? "timed out" : adapters.Count > 0 ? "live" : "unavailable", lastReadAt);
+            var sample = new GpuSample(captured, adapters, [status]);
+            Volatile.Write(ref _latestGpu, sample);
+            try
+            {
+                await hubContext.Clients.All.SendAsync("ReceiveGpuTelemetry", sample, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) { logger.LogError(ex, "Error in graphics telemetry streaming"); }
+
+            var remaining = GpuInterval - Stopwatch.GetElapsedTime(started);
+            if (remaining > TimeSpan.Zero) await Task.Delay(remaining, stoppingToken);
+        }
+    }
+
+    private sealed record GpuSample(DateTimeOffset CapturedAtUtc, IReadOnlyList<GpuAdapterReading> GpuAdapters,
+        IReadOnlyList<TelemetryCollectorStatus> CollectorStatus);
+
+    private async Task PublishDeviceAsync(CancellationToken stoppingToken)
     {
         await subscriptions.WaitAsync(stoppingToken);
         using var system = new WindowsCounterQuery(
             @"\System\Processes", @"\System\Threads", @"\Process(_Total)\Handle Count",
             @"\Processor Information(_Total)\Processor Frequency");
         using var cache = WmiMemoryProvider.OpenCacheQuery();
-        var gpu = new TelemetryCollector<IReadOnlyList<GpuAdapterReading>>("Graphics", () =>
-        {
-            var monitor = hardwareMonitor.Value;
-            monitor.TickGpu();
-            var adapters = monitor.GetGpuAdapters();
-            return adapters.Count > 0 ? adapters : null;
-        }, logger);
         var disk = new TelemetryCollector<List<DiskTelemetryDto>>("Storage", () =>
         {
             var sample = new TelemetryUpdateDto();
@@ -52,14 +88,19 @@ public class TelemetryBackgroundService(
                 try
                 {
                     var now = DateTimeOffset.UtcNow;
-                    var adapters = gpu.Read(now, stoppingToken);
+                    // Keep GPU fields available to clients that only listen for ReceiveTelemetry.
+                    var gpu = Volatile.Read(ref _latestGpu);
+                    var gpuFresh = gpu is not null && now - gpu.CapturedAtUtc <= GpuFreshness;
+                    var adapters = gpuFresh ? gpu!.GpuAdapters : [];
+                    var gpuStatus = gpuFresh ? gpu!.CollectorStatus[0]
+                        : new TelemetryCollectorStatus("Graphics", gpu is null ? "collecting" : "stale", gpu?.CollectorStatus[0].LastReadAt);
                     var disks = disk.Read(now, stoppingToken);
                     var links = network.Read(now, stoppingToken);
                     var temperature = thermal.Read(now, stoppingToken);
                     var cpuUsage = WmiCpuProvider.ReadUsagePercent();
                     var memory = WmiMemoryProvider.ReadUsage();
                     var battery = WmiBatteryProvider.ReadLiveStatus();
-                    var singleGpu = adapters?.Count == 1 ? adapters[0] : null;
+                    var singleGpu = adapters.Count == 1 ? adapters[0] : null;
                     var dto = new TelemetryUpdateDto
                     {
                         CapturedAtUtc = DateTimeOffset.UtcNow,
@@ -79,7 +120,7 @@ public class TelemetryBackgroundService(
                         RamCommittedGb = memory.CommittedGb,
                         RamCommitLimitGb = memory.CommitLimitGb,
                         RamCachedGb = WmiMemoryProvider.ReadCacheGb(cache),
-                        GpuAdapters = adapters ?? [],
+                        GpuAdapters = adapters,
                         GpuUsagePercent = singleGpu?.UsagePercent,
                         GpuTempCelsius = singleGpu?.TemperatureCelsius,
                         GpuMemoryUsedGb = singleGpu?.DedicatedUsedGb,
@@ -88,7 +129,7 @@ public class TelemetryBackgroundService(
                         NetworkAdapters = links ?? [],
                         BatteryChargePercent = battery.ChargePercent,
                         BatteryCharging = battery.Charging,
-                        CollectorStatus = [gpu.Status(now), disk.Status(now), network.Status(now), thermal.Status(now)]
+                        CollectorStatus = [gpuStatus, disk.Status(now), network.Status(now), thermal.Status(now)]
                     };
                     if (system.Collect())
                     {

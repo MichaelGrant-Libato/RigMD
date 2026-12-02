@@ -2,53 +2,98 @@ using System.Globalization;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using RigMD.Application.Services;
 
 namespace RigMD.Api.Services;
 
 public sealed record DriveHealthReading(string State, DateTimeOffset CapturedAt, string? Model = null,
     double? Temperature = null, double? WearPercent = null, double? PowerOnHours = null,
-    double? UncorrectedReads = null, double? UncorrectedWrites = null);
+    double? UncorrectedReads = null, double? UncorrectedWrites = null)
+{
+    public string? BusType { get; init; }
+    public string? WearSource { get; init; }
+    public string? PowerOnHoursSource { get; init; }
+    public string? TemperatureSource { get; init; }
+    public IReadOnlyList<DriveHealthDetail> Details { get; init; } = [];
+}
+public sealed record DriveHealthDetail(string Label, string Value, string Source);
 public sealed record BatteryCapacity(string Name, double? DesignMwh, double? FullChargeMwh, double? CycleCount);
 public sealed record BatteryDrain(DateTimeOffset At, double? RemainingMwh, double? DrainedMwh);
 public sealed record BatteryHealthReading(string State, DateTimeOffset CapturedAt, BatteryCapacity[] Batteries, BatteryDrain[] Recent);
 
 public static class WindowsHardwareHealth
 {
-    public static async Task<DriveHealthReading> ReadDriveAsync(int number, CancellationToken token)
+    internal const string CounterSource = "Windows reliability counters";
+
+    public static async Task<DriveHealthReading> ReadDriveAsync(int number, CancellationToken token, string? expectedIdentity = null)
     {
         var script = $$"""
             $ErrorActionPreference = 'Stop'
+            try { $disk = Get-Disk -Number {{number.ToString(CultureInfo.InvariantCulture)}} }
+            catch { exit 3 }
+            $state = 'unavailable'
             try {
-                $disk = Get-Disk -Number {{number.ToString(CultureInfo.InvariantCulture)}}
                 $measurement = Get-StorageReliabilityCounter -Disk $disk
-                [pscustomobject]@{
-                    state = 'measured'; model = $disk.FriendlyName
-                    temperature = $measurement.Temperature; wearPercent = $measurement.Wear
-                    powerOnHours = $measurement.PowerOnHours
-                    uncorrectedReads = $measurement.ReadErrorsUncorrected
-                    uncorrectedWrites = $measurement.WriteErrorsUncorrected
-                } | ConvertTo-Json -Compress
+                if ($null -ne $measurement) { $state = 'measured' }
             } catch {
-                if ($_.CategoryInfo.Category -in @('PermissionDenied', 'SecurityError')) { exit 5 }
-                exit 3
+                if ($_.CategoryInfo.Category -in @('PermissionDenied', 'SecurityError') -or $_.Exception.StatusCode -eq 'AccessDenied') {
+                    $state = 'permission denied'
+                }
             }
+            [pscustomobject]@{
+                state = $state; model = $disk.FriendlyName; uniqueId = $disk.UniqueId; devicePath = $disk.Path
+                bus = [string]$disk.BusType; firmware = $disk.FirmwareVersion; windowsHealth = [string]$disk.HealthStatus
+                temperature = $measurement.Temperature; wearPercent = $measurement.Wear
+                powerOnHours = $measurement.PowerOnHours
+                uncorrectedReads = $measurement.ReadErrorsUncorrected; uncorrectedWrites = $measurement.WriteErrorsUncorrected
+                correctedReads = $measurement.ReadErrorsCorrected; correctedWrites = $measurement.WriteErrorsCorrected
+                startStop = $measurement.StartStopCycleCount; loadUnload = $measurement.LoadUnloadCycleCount
+            } | ConvertTo-Json -Compress
             """;
         var (code, output) = await DeviceDiagnosticRunner.RunPowerShellAsync(script, token);
         var now = DateTimeOffset.UtcNow;
-        if (code != 0) return new(code == 5 ? "permission denied" : "unavailable", now);
+        if (code != 0) return new(expectedIdentity != null ? "drive unavailable" : "unavailable", now);
         try
         {
             using var document = JsonDocument.Parse(output);
             var root = document.RootElement;
+            var identity = StorageVolumePolicy.DiskIdentity(Text(root, "uniqueId"));
+            if (expectedIdentity != null && (identity == null || !identity.Equals(expectedIdentity, StringComparison.OrdinalIgnoreCase)))
+                return new("drive changed", now);
             var temperature = Number(root, "temperature", 150);
             var wear = Number(root, "wearPercent", 100);
             var hours = Number(root, "powerOnHours");
             var reads = Number(root, "uncorrectedReads");
             var writes = Number(root, "uncorrectedWrites");
-            return new(temperature.HasValue || wear.HasValue || hours.HasValue || reads.HasValue || writes.HasValue
-                ? "measured" : "unavailable", now,
-                root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String ? model.GetString() : null,
-                temperature, wear, hours, reads, writes);
+            var details = new List<DriveHealthDetail>();
+            void Add(string label, string? value, string source)
+            {
+                if (!string.IsNullOrWhiteSpace(value)) details.Add(new(label, value, source));
+            }
+            Add("Firmware", Text(root, "firmware"), "Windows disk inventory");
+            Add("Windows health status", Text(root, "windowsHealth"), "Windows disk inventory");
+            Add("Corrected read errors", Count(root, "correctedReads"), CounterSource);
+            Add("Corrected write errors", Count(root, "correctedWrites"), CounterSource);
+            Add("Start/stop cycles", Count(root, "startStop"), CounterSource);
+            Add("Load/unload cycles", Count(root, "loadUnload"), CounterSource);
+
+            var bus = Text(root, "bus");
+            var nvme = identity != null && bus is "NVMe" or "17"
+                ? await NvmeDriveHealth.TryReadAsync(Text(root, "devicePath"), token) : null;
+            if (nvme != null) details.AddRange(nvme.Details);
+            var nativeHours = nvme != null && hours == null && nvme.PowerOnHours <= 9_007_199_254_740_991L
+                ? (double?)nvme.PowerOnHours : null;
+            return new(temperature.HasValue || wear.HasValue || hours.HasValue || reads.HasValue || writes.HasValue || nvme != null
+                ? "measured" : Text(root, "state") == "permission denied" ? "permission denied" : "unavailable",
+                DateTimeOffset.UtcNow, Text(root, "model"), temperature ?? nvme?.Temperature, (double?)nvme?.Wear ?? wear,
+                hours ?? nativeHours, reads, writes)
+            {
+                BusType = bus == "17" ? "NVMe" : bus,
+                TemperatureSource = temperature.HasValue ? CounterSource : nvme?.Temperature != null ? NvmeDriveHealth.Source : null,
+                WearSource = nvme != null ? NvmeDriveHealth.Source : wear.HasValue ? CounterSource : null,
+                PowerOnHoursSource = hours.HasValue ? CounterSource : nativeHours.HasValue ? NvmeDriveHealth.Source : null,
+                Details = details
+            };
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         { return new("unavailable", now); }
@@ -115,4 +160,11 @@ public static class WindowsHardwareHealth
     private static double? Number(JsonElement root, string name, double ceiling = uint.MaxValue - 1d) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
         value.TryGetDouble(out var number) && number >= 0 && number <= ceiling ? number : null;
+
+    private static string? Text(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string? Count(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetUInt64(out var count) && count != ulong.MaxValue
+            ? count.ToString(CultureInfo.InvariantCulture) : null;
 }

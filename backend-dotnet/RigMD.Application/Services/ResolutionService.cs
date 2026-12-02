@@ -159,12 +159,25 @@ public class ResolutionService
                     evidence_kind = "reported_status", rule_version = ReadingEvidence.RuleVersion
                 }).ToArray()
             };
-        var warnings = condition.Proof.Where(p => p.Status is "high" or "elevated" or "still needs attention").ToArray();
-        var unavailable = condition.Proof.Where(p => p.Status == "unknown").ToArray();
+        var readings = condition.Proof.ToList();
         var crashCheck = scenario is "app-crashes" or "blue-screen-crash";
         var originalWarnings = (originalProof ?? []).Select(item => JsonSerializer.SerializeToElement(item)).Where(row =>
             row.TryGetProperty("status", out var status) && status.GetString() is "high" or "elevated" or "still needs attention")
             .Select(row => row.TryGetProperty("metric_id", out var metric) ? metric.GetString() : null).ToHashSet();
+        if (readings.Any(p => StorageVolumePolicy.IsUsageMetric(p.MetricId)))
+        {
+            foreach (var metric in originalWarnings.OfType<string>().Order(StringComparer.Ordinal))
+            {
+                if (readings.Any(p => p.MetricId == metric) || StorageVolumePolicy.RecheckVolume(hardware, metric) is not { } reading)
+                    continue;
+                reading.CapturedAt = checkedAt;
+                reading.RuleVersion = ReadingEvidence.Version(metric);
+                reading.EvidenceKind = ReadingEvidence.Kind(metric, reading.Status);
+                readings.Add(reading);
+            }
+        }
+        var warnings = readings.Where(p => p.Status is "high" or "elevated" or "still needs attention").ToArray();
+        var unavailable = readings.Where(p => p.Status == "unknown").ToArray();
         var requiredUnavailable = crashCheck ? unavailable.Where(p =>
             p.MetricId is "application_crash_history" or "system_crash_history" or "event_query_coverage" ||
             originalWarnings.Contains(p.MetricId) ||
@@ -192,7 +205,7 @@ public class ResolutionService
         {
             resolution_status = active ? "still_active" : incomplete ? "needs_recheck" : "resolved",
             resolution_checked_at = checkedAt.ToString("o"), resolution_summary = summary,
-            resolution_proof = condition.Proof.Select(p => (object)new
+            resolution_proof = readings.Select(p => (object)new
             {
                 metric_id = p.MetricId, captured_at = (p.CapturedAt ?? checkedAt).ToString("o"),
                 evidence_kind = p.EvidenceKind, rule_version = p.RuleVersion,
@@ -840,8 +853,13 @@ public class ResolutionService
         var ramOk = MemoryPressureRules.IsValidUsage(ramUsage) && ramUsage < memoryMustBeBelow;
         var storageOk = primaryDisk == null || storageUsage < ElevatedStorageThreshold;
         var warningOk = string.IsNullOrWhiteSpace(memoryWarning);
+        var diskIoBottleneck = PerformanceBottleneckPolicy.IsDiskIoBottleneck(hardware.DiskIo);
+        var clockThrottled = PerformanceBottleneckPolicy.IsClockThrottled(hardware.Cpu);
+        var commitExhausted = PerformanceBottleneckPolicy.IsCommitExhausted(hardware.Ram);
+        var pendingReboot = hardware.PendingRebootRequired == true;
 
-        var resolved = cpuOk && ramOk && storageOk && warningOk;
+        var resolved = cpuOk && ramOk && storageOk && warningOk &&
+            !diskIoBottleneck && !clockThrottled && !commitExhausted && !pendingReboot;
 
         var proofItems = new List<object>
         {
@@ -875,6 +893,53 @@ public class ResolutionService
                     "RigMD no longer sees one app using unusually high memory.",
                     "RigMD still sees app memory behavior that needs attention."));
         }
+        if (diskIoBottleneck)
+        {
+            var activePct = Math.Clamp(hardware.DiskIo?.ActiveTimePercent ?? 0, 0, 100);
+            var queue = hardware.DiskIo?.AvgQueueLength ?? 0;
+            proofItems.Add(new
+            {
+                metric_id = "disk_io_activity",
+                label = "Disk I/O activity",
+                value = $"{activePct:0.#}% active (queue {queue:0.1})",
+                status = "high",
+                meaning = "Physical storage busy time and request queue still show sustained contention."
+            });
+        }
+        if (clockThrottled)
+        {
+            proofItems.Add(new
+            {
+                metric_id = "cpu_clock_throttle",
+                label = "Processor clock throttle",
+                value = $"{hardware.Cpu.FrequencyMhz:0} / {hardware.Cpu.MaxFrequencyMhz:0} MHz",
+                status = "high",
+                meaning = "Processor speed remains below 55% of rated maximum while active."
+            });
+        }
+        if (commitExhausted)
+        {
+            var commitPct = PerformanceBottleneckPolicy.GetCommitUsagePercent(hardware.Ram) ?? 0;
+            proofItems.Add(new
+            {
+                metric_id = "memory_commit",
+                label = "Virtual memory commit",
+                value = $"{commitPct:0.#}% ({hardware.Ram.CommittedGb:0.1} / {hardware.Ram.CommitLimitGb:0.1} GB)",
+                status = "high",
+                meaning = "Committed virtual memory remains near exhaustion."
+            });
+        }
+        if (pendingReboot)
+        {
+            proofItems.Add(new
+            {
+                metric_id = "os_pending_reboot",
+                label = "Pending Windows restart",
+                value = "Restart pending",
+                status = "elevated",
+                meaning = "Windows still has updates or system changes waiting for a restart."
+            });
+        }
 
         var result = CreateResult(
             resolved,
@@ -882,7 +947,8 @@ public class ResolutionService
                 ? "Fresh scan shows processor, memory, and storage operating within normal limits. No active issue is detected for this saved check."
                 : "Fresh scan still shows system resource pressure or app memory behavior that may affect performance.",
             proofItems.ToArray());
-        if (!MemoryPressureRules.IsValidUsage(ramUsage) && cpuOk && storageOk && warningOk)
+        if (!MemoryPressureRules.IsValidUsage(ramUsage) && cpuOk && storageOk && warningOk &&
+            !diskIoBottleneck && !clockThrottled && !commitExhausted && !pendingReboot)
         {
             result.resolution_status = "needs_recheck";
             result.resolution_summary = "Fresh scan could not verify RAM pressure because the memory reading is unavailable.";
@@ -1000,8 +1066,9 @@ public class ResolutionService
         HardwareProfileDto hardware)
     {
         var network = hardware.Network;
-        var pingOk = !network.PingLatencyMs.HasValue || network.PingLatencyMs.Value < 120;
-        var lossOk = !network.PacketLossPercent.HasValue || network.PacketLossPercent.Value < 5;
+        var icmpFiltered = NetworkEvidence.IsIcmpFilteredButReachable(network);
+        var pingOk = icmpFiltered || !network.PingLatencyMs.HasValue || network.PingLatencyMs.Value < NetworkEvidence.LatencyWarningMs;
+        var lossOk = icmpFiltered || !network.PacketLossPercent.HasValue || network.PacketLossPercent.Value < NetworkEvidence.LossWarningPercent;
         var signalOk = !network.IsWifi || network.WifiSignalStrength <= 0 || network.WifiSignalStrength > 45;
         var resolved =
             network.HasActiveAdapter &&
@@ -1059,14 +1126,8 @@ public class ResolutionService
             .ToArray());
     }
 
-    private static DiskVolumeDto? GetPrimaryDisk(HardwareProfileDto hardware)
-    {
-        return hardware.AllDisks?
-            .FirstOrDefault(disk =>
-                disk.Drive.Equals("C:\\", StringComparison.OrdinalIgnoreCase) ||
-                disk.Mountpoint.Equals("C:\\", StringComparison.OrdinalIgnoreCase))
-            ?? hardware.AllDisks?.FirstOrDefault();
-    }
+    private static DiskVolumeDto? GetPrimaryDisk(HardwareProfileDto hardware) =>
+        StorageVolumePolicy.GetPrimaryVolume(hardware);
 
     private static string BuildEventProofValue(
         IReadOnlyList<WindowsEventSummaryDto> eventsSinceDiagnosis,

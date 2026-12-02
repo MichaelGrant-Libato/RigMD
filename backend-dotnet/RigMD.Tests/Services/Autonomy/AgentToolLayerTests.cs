@@ -277,4 +277,115 @@ public class AgentToolLayerTests
         var sfcPreview = await registry.GetTool("run_system_file_checker")!.PreviewImpactAsync(emptyArgs.RootElement);
         Assert.True(sfcPreview.RequiresAdmin);
     }
+
+    [Fact]
+    public async Task InspectStorageHealthTool_PrioritizesSystemVolumeOverAmpleSecondaryDrive()
+    {
+        var tool = new InspectStorageHealthTool(new CustomStorageProvider(
+            [new() { Model = "Primary NVMe", Type = "NVMe SSD", SizeGb = 256, IsFailingSmart = false }],
+            [
+                new() { Drive = "D:\\", Mountpoint = "D:\\", FsType = "NTFS", TotalGb = 1000, UsedGb = 850, UsagePercent = 85 },
+                new() { Drive = "C:\\", Mountpoint = "C:\\", FsType = "NTFS", TotalGb = 256, UsedGb = 128, UsagePercent = 50 }
+            ]));
+        using var args = JsonDocument.Parse("{}");
+
+        var result = await tool.ExecuteAsync(args.RootElement);
+
+        Assert.True(result.Success);
+        using var data = JsonDocument.Parse(result.DataJson!);
+        var evaluated = data.RootElement.GetProperty("evaluatedVolume");
+        Assert.Equal("C:\\", evaluated.GetProperty("drive").GetString());
+        Assert.Equal(50.0, evaluated.GetProperty("usagePercent").GetDouble());
+        Assert.False(evaluated.GetProperty("isElevated").GetBoolean());
+        Assert.DoesNotContain("D:\\ at 85.0%", result.Summary);
+        Assert.Contains("C:\\ at 50.0% used", result.Summary);
+    }
+
+    [Fact]
+    public async Task InspectFullDeviceProfileTool_FiltersNonActionableErrors_AndEnrichesCode28()
+    {
+        var profile = new HardwareProfileDto
+        {
+            DeviceName = "WORKSTATION",
+            DeviceType = "Desktop",
+            OsVersion = "Windows 11 Pro",
+            Cpu = new() { Name = "Intel Core Ultra 5 238V", UsagePercent = 12, UsageAvailable = true },
+            Gpu = new() { Name = "Intel Arc 130V" },
+            Ram = new() { TotalGb = 32, UsedGb = 10, UsagePercent = 31.3, UsageAvailable = true },
+            DeviceErrorsAvailable = true,
+            DeviceErrors =
+            [
+                new() { Name = "Disabled Audio Device", DeviceId = "HDAUDIO\\DISABLED", PnpClass = "MEDIA", ErrorCode = 22 },
+                new() { Name = "Disconnected USB Dock", DeviceId = "USB\\DISCONNECTED", PnpClass = "USB", ErrorCode = 45 },
+                new()
+                {
+                    Name = "PCI Device",
+                    DeviceId = @"PCI\VEN_8086&DEV_A840&SUBSYS_231417AA\3&11583659&0&A0",
+                    PnpClass = "",
+                    ErrorCode = 28
+                }
+            ]
+        };
+
+        var tool = new InspectFullDeviceProfileTool(new StubProfileService(profile));
+        using var args = JsonDocument.Parse("{}");
+
+        var result = await tool.ExecuteAsync(args.RootElement);
+
+        Assert.True(result.Success);
+        using var data = JsonDocument.Parse(result.DataJson!);
+        Assert.Equal(1, data.RootElement.GetProperty("deviceErrorsCount").GetInt32());
+        Assert.Equal(2, data.RootElement.GetProperty("ignoredDisabledOrDisconnectedCount").GetInt32());
+        var errors = data.RootElement.GetProperty("deviceErrors");
+        Assert.Equal(1, errors.GetArrayLength());
+        Assert.Equal("driver_missing", errors[0].GetProperty("errorCategory").GetString());
+        Assert.Contains("driver installed", errors[0].GetProperty("errorMeaning").GetString(), System.StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(@"Intel PCI hardware (PCI\VEN_8086&DEV_A840)", errors[0].GetProperty("hardwareHint").GetString());
+        Assert.Contains("1 (2 disabled/disconnected ignored)", result.Summary);
+    }
+
+    [Fact]
+    public async Task InspectNetworkConnectivityTool_ExposesHttpsReachabilityFields()
+    {
+        var tool = new InspectNetworkConnectivityTool(new CustomNetworkProvider(new NetworkStatsDto
+        {
+            QuerySucceeded = true,
+            HasActiveAdapter = true,
+            AdapterName = "Ethernet",
+            HasIpv4Address = true,
+            HasDefaultGateway = true,
+            HasDnsServers = true,
+            DnsResolutionSucceeded = true,
+            HttpsReachable = true
+        }));
+        using var args = JsonDocument.Parse("{\"targetHost\":\"localhost\"}");
+
+        var result = await tool.ExecuteAsync(args.RootElement);
+
+        Assert.True(result.Success);
+        using var data = JsonDocument.Parse(result.DataJson!);
+        Assert.True(data.RootElement.GetProperty("httpsReachable").GetBoolean());
+        var liveProbe = data.RootElement.GetProperty("liveProbe");
+        Assert.True(liveProbe.TryGetProperty("httpsReachable", out _));
+        Assert.True(liveProbe.TryGetProperty("icmpFilteredLikely", out _));
+    }
+
+    private sealed class CustomStorageProvider(
+        List<StorageDriveDto> drives,
+        List<DiskVolumeDto> disks) : IStorageProvider
+    {
+        public string GetPrimaryStorageType() => "NVMe SSD";
+        public List<StorageDriveDto> GetStorageDrives() => drives;
+        public List<DiskVolumeDto> GetAllDisks() => disks;
+    }
+
+    private sealed class CustomNetworkProvider(NetworkStatsDto stats) : INetworkProvider
+    {
+        public NetworkStatsDto GetNetworkStats() => stats;
+    }
+
+    private sealed class StubProfileService(HardwareProfileDto profile) : IWindowsSystemProfileService
+    {
+        public HardwareProfileDto GetLiveSystemProfile() => profile;
+    }
 }

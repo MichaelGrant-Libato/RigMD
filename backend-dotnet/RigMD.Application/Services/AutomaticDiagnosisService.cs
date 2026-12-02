@@ -112,12 +112,19 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         var cpuUsage = hw.Cpu.UsagePercent;
         var cpuTemp = hw.Cpu.TemperatureCelsius;
         var ramUsage = hw.Ram.UsageAvailable == false ? double.NaN : hw.Ram.UsagePercent;
-        var maxDiskUsage = hw.AllDisks.Any()
-            ? hw.AllDisks.Max(d => d.UsagePercent)
-            : hw.StorageDrives.FirstOrDefault()?.UsagePercent ?? 0;
+        var storageEvaluation = StorageVolumePolicy.Evaluate(hw);
+        var maxDiskUsage = storageEvaluation.EffectiveUsagePercent;
         var smartFailing = hw.StorageDrives.Any(d => d.IsFailingSmart);
         var deviceErrorsInScope = DeviceErrorAttribution.SelectForScope(hw.DeviceErrors, mode, scenarioId, selectedComponents);
         var hasDeviceErrors = deviceErrorsInScope.Count > 0;
+        var hasFaultDeviceErrors = deviceErrorsInScope.Any(e => e.ErrorCode != DeviceErrorClassifier.CodeMissingDriver);
+        var hasHigherResourceOrThermalUrgency =
+            (EvalComponent("cpu", "thermal") && (hw.Cpu.IsThermallyThrottling || cpuTemp is >= 85)) ||
+            (EvalComponent("thermal", "gpu") && hw.Gpu.TemperatureCelsius is >= 85) ||
+            (EvalComponent("cpu") && cpuUsage >= CpuLoadThresholds.Elevated) ||
+            (EvalComponent("storage") && storageEvaluation.IsElevated) ||
+            (EvalComponent("memory") && ramUsage >= MemoryPressureRules.HighUsagePercent) ||
+            (EvalComponent("network") && NetworkEvidence.HasConnectivityWarning(hw.Network));
         var browserMemoryMb = hw.ProcessInsights?.BrowserMemoryMb ?? 0;
         var browserProcs = hw.ProcessInsights?.BrowserProcessCount ?? 0;
         var memLeakWarning = hw.ProcessInsights?.MemoryLeakWarning;
@@ -182,10 +189,19 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             };
         }
 
-        if (EvalComponent("drivers", "gpu", "display", "peripherals", "audio") && hasDeviceErrors)
+        if (EvalComponent("drivers", "gpu", "display", "peripherals", "audio") &&
+            hasDeviceErrors &&
+            (hasFaultDeviceErrors || !hasHigherResourceOrThermalUrgency))
         {
             var firstErr = deviceErrorsInScope.First();
-            var primary = $"Windows Device Manager reported error code {firstErr.ErrorCode} on '{firstErr.Name}'.";
+            var hint = DeviceErrorClassifier.ExtractHardwareHint(firstErr.DeviceId);
+            var primary = firstErr.ErrorCode == DeviceErrorClassifier.CodeMissingDriver
+                ? $"Windows Device Manager reports missing drivers for '{firstErr.Name}' (Code {firstErr.ErrorCode})." +
+                  (string.IsNullOrWhiteSpace(hint) ? string.Empty : $" {hint}.")
+                : $"Windows Device Manager reported status code {firstErr.ErrorCode} on '{firstErr.Name}'. {DeviceErrorClassifier.GetErrorMeaning(firstErr.ErrorCode)}";
+            var nextStep = firstErr.ErrorCode == DeviceErrorClassifier.CodeMissingDriver
+                ? "Open Windows Device Manager or check Windows Update (Optional updates) and the device maker's chipset drivers to install the missing driver."
+                : "Open Windows Device Manager or run the guided inspection below to check driver status and system error logs.";
             return new AutomaticDiagnosisResult
             {
                 ComponentStatus = ComponentStatus.Present,
@@ -196,7 +212,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 ActionCategory = "Troubleshoot",
                 ConfidenceLabel = "High",
                 Explanation = primary,
-                RecommendedNextStep = "Open Windows Device Manager or run the guided inspection below to check driver status and system error logs.",
+                RecommendedNextStep = nextStep,
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
                 {
@@ -286,9 +302,10 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         }
 
         // 5. Storage utilization check (evaluated before moderate RAM/browser workload so storage issues are not masked)
-        if (EvalComponent("storage") && maxDiskUsage >= 80)
+        if (EvalComponent("storage") && storageEvaluation.IsElevated)
         {
-            var primary = $"Storage volume usage is elevated at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType}.";
+            var freeText = storageEvaluation.FreeGb.HasValue ? $" ({storageEvaluation.FreeGb:0.#} GB free)" : string.Empty;
+            var primary = $"Storage use is elevated at {maxDiskUsage:0.#}% on {StorageVolumePolicy.DescribeVolume(hw, storageEvaluation.TriggerVolume)}{freeText}.";
             return new AutomaticDiagnosisResult
             {
                 ComponentStatus = ComponentStatus.Present,
@@ -313,7 +330,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         // 6. Network connectivity check
         if (EvalComponent("network") && hw.Network != null &&
             (!hw.Network.HasActiveAdapter ||
-             (hw.Network.PacketLossPercent ?? 0) >= 5 ||
+             (!NetworkEvidence.IsIcmpFilteredButReachable(hw.Network) && (hw.Network.PacketLossPercent ?? 0) >= 5) ||
              (hw.Network.PingLatencyMs ?? 0) >= 150 ||
              (hw.Network.IsWifi && hw.Network.WifiSignalStrength is > 0 and <= 45)))
         {
@@ -479,13 +496,13 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         if (selectedComponents.Contains("storage"))
         {
             componentSummaries.Add(
-                $"Storage / SSD / HDD is operating normally ({maxDiskUsage:0.#}% in use on {hw.PrimaryStorageType}, drive warning: {(smartFailing ? "reported" : "not reported")}).");
+                $"Storage check measured {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, StorageVolumePolicy.Evaluate(hw).TriggerVolume)}.");
         }
 
         if (selectedComponents.Contains("startup"))
         {
             componentSummaries.Add(
-                $"Startup / Boot configuration on {hw.PrimaryStorageType} ({maxDiskUsage:0.#}% used) is operating normally.");
+                $"Startup check measured {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, StorageVolumePolicy.Evaluate(hw).TriggerVolume)}.");
         }
 
         if (selectedComponents.Contains("gpu") || selectedComponents.Contains("display"))
@@ -583,20 +600,28 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
         var thermalIssue = hw.Cpu.IsThermallyThrottling ||
             (cpuTemp.HasValue && cpuTemp.Value >= 85) || hw.Gpu.TemperatureCelsius is >= 85;
         var thermalSummary = $"Thermal check recorded CPU temperature {(cpuTemp.HasValue ? $"{cpuTemp.Value:0.#}°C" : "unavailable")}, GPU temperature {(hw.Gpu.TemperatureCelsius.HasValue ? $"{hw.Gpu.TemperatureCelsius.Value:0.#}°C" : "unavailable")}, and processor load {cpuUsage:0.#}% under power plan '{hw.ActivePowerPlan}'.";
-        var networkIssue = hw.Network == null ||
-            !hw.Network.HasActiveAdapter ||
-            !hw.Network.HasIpv4Address ||
-            !hw.Network.HasDefaultGateway ||
-            !hw.Network.HasDnsServers ||
-            !hw.Network.DnsResolutionSucceeded ||
-            (hw.Network.PacketLossPercent ?? 0) >= 5 ||
-            (hw.Network.PingLatencyMs ?? 0) >= 120 ||
-            (hw.Network.IsWifi && hw.Network.WifiSignalStrength is > 0 and <= 45);
-        var storageIssue = smartFailing || maxDiskUsage >= 80;
+        var networkIssue = NetworkEvidence.HasConnectivityWarning(hw.Network);
+        var storageEval = StorageVolumePolicy.Evaluate(hw);
+        var storageIssue = smartFailing || storageEval.IsElevated;
         var validRamUsage = MemoryPressureRules.IsValidUsage(ramUsage);
+        var diskIoBottleneck = PerformanceBottleneckPolicy.IsDiskIoBottleneck(hw.DiskIo);
+        var clockThrottled = PerformanceBottleneckPolicy.IsClockThrottled(hw.Cpu);
+        var commitExhausted = PerformanceBottleneckPolicy.IsCommitExhausted(hw.Ram);
+        var pendingReboot = hw.PendingRebootRequired == true;
         var responsivenessIssue = cpuUsage >= CpuLoadThresholds.Responsiveness ||
-            (validRamUsage && ramUsage >= MemoryPressureRules.ResponsivenessUsagePercent) || maxDiskUsage >= 80;
-        var startupIssue = maxDiskUsage >= 80 || cpuUsage >= CpuLoadThresholds.Startup;
+            (validRamUsage && ramUsage >= MemoryPressureRules.ResponsivenessUsagePercent) ||
+            storageEval.IsElevated ||
+            diskIoBottleneck ||
+            clockThrottled ||
+            commitExhausted ||
+            pendingReboot;
+        var bottleneckNotes = new List<string>();
+        if (diskIoBottleneck) bottleneckNotes.Add($"sustained disk I/O contention ({hw.DiskIo?.ActiveTimePercent:0.#}% active, queue {hw.DiskIo?.AvgQueueLength:0.1})");
+        if (clockThrottled) bottleneckNotes.Add($"processor clock throttling ({hw.Cpu.FrequencyMhz:0} MHz vs {hw.Cpu.MaxFrequencyMhz:0} MHz max under '{hw.ActivePowerPlan}')");
+        if (commitExhausted) bottleneckNotes.Add($"virtual memory commit pressure ({PerformanceBottleneckPolicy.GetCommitUsagePercent(hw.Ram):0.#}%)");
+        if (pendingReboot) bottleneckNotes.Add("a pending Windows restart");
+        var bottleneckSuffix = bottleneckNotes.Count > 0 ? " Bottlenecks detected: " + string.Join("; ", bottleneckNotes) + "." : string.Empty;
+        var startupIssue = storageEval.IsElevated || cpuUsage >= CpuLoadThresholds.Startup;
         var batteryIssue = hw.Battery?.HasBattery == true &&
             !hw.Battery.IsCharging &&
             hw.Battery.EstimatedChargeRemaining <= 20;
@@ -622,18 +647,18 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             {
                 ComponentStatus = ComponentStatus.Present,
                 TargetScope = targetScopeLabels,
-                PrimaryResult = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}%.",
+                PrimaryResult = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}%.{bottleneckSuffix}",
                 DiagnosedCategory = "OS performance degradation",
                 ActionCategory = "Maintain",
-                ConfidenceLabel = ramUsage >= 65 || cpuUsage >= 55 ? "High" : "Medium",
-                Explanation = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and Storage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType}.",
-                RecommendedNextStep = "Run the guided inspection below to check active CPU, memory, and storage workloads and preview safe cache cleanup.",
+                ConfidenceLabel = ramUsage >= 65 || cpuUsage >= 55 || diskIoBottleneck || clockThrottled || commitExhausted ? "High" : "Medium",
+                Explanation = $"System responsiveness check recorded CPU at {cpuUsage:0.#}%, RAM at {ramUsage:0.#}% ({hw.Ram.UsedGb:0.0} GB used), and {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, storageEval.TriggerVolume)}.{bottleneckSuffix}",
+                RecommendedNextStep = "Review active CPU, memory, and disk workloads, power/cooling settings, and any pending Windows restarts before choosing an action.",
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
                 {
                     Target = "task_manager",
                     Label = "Task Manager - Processes",
-                    Description = "Inspect active background processes and system resource usage."
+                    Description = "Inspect active background processes, disk contention, and system resource usage."
                 }
             },
             "slow-boot" when !startupIssue => BuildScenarioHealthyDiagnosis(
@@ -647,11 +672,11 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             {
                 ComponentStatus = ComponentStatus.Present,
                 TargetScope = targetScopeLabels,
-                PrimaryResult = $"Startup check recorded primary storage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType} and CPU startup baseline at {cpuUsage:0.#}%.",
+                PrimaryResult = $"Startup check recorded {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, storageEval.TriggerVolume)} and CPU activity at {cpuUsage:0.#}%.",
                 DiagnosedCategory = "Boot and startup failure",
                 ActionCategory = "Maintain",
                 ConfidenceLabel = maxDiskUsage >= 80 || cpuUsage >= CpuLoadThresholds.Startup ? "High" : "Medium",
-                Explanation = $"Startup performance check recorded boot drive usage at {maxDiskUsage:0.#}% on {hw.PrimaryStorageType} under power plan '{hw.ActivePowerPlan}'.",
+                Explanation = $"Startup performance check recorded {maxDiskUsage:0.#}% used on {StorageVolumePolicy.DescribeVolume(hw, storageEval.TriggerVolume)} under power plan '{hw.ActivePowerPlan}'.",
                 RecommendedNextStep = "Review startup applications in Windows Settings or run the guided inspection below to check startup impact and clear temporary caches.",
                 Proof = proof,
                 VerificationTarget = new AutomaticVerificationTarget
@@ -1010,6 +1035,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
             var loadThreshold = scenarioId is "slow-system" or "stuttering-freezing" ? CpuLoadThresholds.Responsiveness
                 : scenarioId == "slow-boot" ? CpuLoadThresholds.Startup
                 : scenarioId == "blue-screen-crash" ? CpuLoadThresholds.SystemStabilityRisk : CpuLoadThresholds.Elevated;
+            var sampleNote = hw.Cpu.UsageSampleCount is > 1 ? $" ({hw.Cpu.UsageSampleCount}-sample burst)" : string.Empty;
             proof.Add(new AutomaticDiagnosisProof
             {
                 MetricId = "cpu_usage", Label = "Processor (CPU)",
@@ -1019,7 +1045,7 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     mode == "component" && selectedComponents.Contains("thermal") && !selectedComponents.Contains("cpu")
                     ? "info" : cpuUsage >= loadThreshold ? "high" : "normal",
                 Meaning = staleLoad ? "The processor activity sample is too old or has an invalid time. Recheck for a fresh measurement."
-                    : $"Processor activity measured for {hw.Cpu.Name}. Workload does not measure temperature. Activity source: {hw.Cpu.UsageSource}."
+                    : $"Processor activity measured for {hw.Cpu.Name}{sampleNote}. Workload does not measure temperature. Activity source: {hw.Cpu.UsageSource}."
             });
             var validTemp = cpuTemp.HasValue && double.IsFinite(cpuTemp.Value) && cpuTemp.Value is > 0 and <= 125;
             proof.Add(new AutomaticDiagnosisProof
@@ -1036,6 +1062,13 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     MetricId = "cpu_throttling", Label = "Heat-related slowdown report",
                     Value = "Reported", Status = "high",
                     Meaning = "A heat-related slowdown was reported independently of the temperature reading."
+                });
+            if (PerformanceBottleneckPolicy.IsClockThrottled(hw.Cpu))
+                proof.Add(new AutomaticDiagnosisProof
+                {
+                    MetricId = "cpu_clock_throttle", Label = "Processor clock throttle",
+                    Value = $"{hw.Cpu.FrequencyMhz:0} / {hw.Cpu.MaxFrequencyMhz:0} MHz", Status = "high",
+                    Meaning = $"Processor frequency ({hw.Cpu.FrequencyMhz:0} MHz) is running below 55% of its rated speed ({hw.Cpu.MaxFrequencyMhz:0} MHz) under load on power plan '{hw.ActivePowerPlan}'."
                 });
         }
 
@@ -1061,19 +1094,21 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     MetricId = "memory_app_warning", Label = "Application memory warning", Value = hw.ProcessInsights.MemoryLeakWarning,
                     Status = "high", Meaning = "The process inspection reported unusual application memory behavior."
                 });
+            var commitPct = PerformanceBottleneckPolicy.GetCommitUsagePercent(hw.Ram);
+            if (commitPct.HasValue && commitPct.Value >= PerformanceBottleneckPolicy.CommitExhaustionPercent)
+                proof.Add(new AutomaticDiagnosisProof
+                {
+                    MetricId = "memory_commit", Label = "Virtual memory commit",
+                    Value = $"{commitPct.Value:0.#}% ({hw.Ram.CommittedGb:0.1} / {hw.Ram.CommitLimitGb:0.1} GB)",
+                    Status = "high",
+                    Meaning = "Windows total committed memory (RAM plus page file) is near exhaustion, which can stall or crash open apps."
+                });
         }
 
         if (Include("storage", "startup"))
         {
-            var hasUsage = (hw.AllDisks.Any() || hw.StorageDrives.Any(d => d.UsagePercent.HasValue)) &&
-                double.IsFinite(maxDiskUsage) && maxDiskUsage is >= 0 and <= 100;
-            proof.Add(new AutomaticDiagnosisProof
-            {
-                MetricId = "storage_usage", Label = "Storage space",
-                Value = hasUsage ? $"{maxDiskUsage:0.#}% used" : "Unavailable",
-                Status = !hasUsage ? "unknown" : maxDiskUsage >= 80 ? "high" : "normal",
-                Meaning = "Space used by Windows and saved files. This does not measure drive health."
-            });
+            var storageEval = StorageVolumePolicy.Evaluate(hw);
+            proof.Add(StorageVolumePolicy.UsageProof(hw, storageEval));
             proof.Add(new AutomaticDiagnosisProof
             {
                 MetricId = "storage_health", Label = "Drive-health warnings",
@@ -1081,6 +1116,23 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 Status = smartFailing ? "high" : hw.StorageDrives.Count > 0 ? "info" : "unknown",
                 Meaning = "Absence of a reported warning is not a comprehensive drive-health test."
             });
+            if (hw.DiskIo?.QuerySucceeded == true &&
+                (scenarioId is "slow-system" or "stuttering-freezing" || PerformanceBottleneckPolicy.IsDiskIoBottleneck(hw.DiskIo)))
+            {
+                var diskIoBottleneck = PerformanceBottleneckPolicy.IsDiskIoBottleneck(hw.DiskIo);
+                var activePct = Math.Clamp(hw.DiskIo.ActiveTimePercent ?? 0, 0, 100);
+                var queue = hw.DiskIo.AvgQueueLength ?? 0;
+                proof.Add(new AutomaticDiagnosisProof
+                {
+                    MetricId = "disk_io_activity",
+                    Label = "Disk I/O activity",
+                    Value = $"{activePct:0.#}% active (queue {queue:0.1})",
+                    Status = diskIoBottleneck ? "high" : "normal",
+                    Meaning = diskIoBottleneck
+                        ? $"Physical drive busy time ({activePct:0.#}%) and request queue ({queue:0.1}) indicate sustained storage contention slowing responsiveness."
+                        : "Physical drive read/write activity is not saturated (separate from file storage space)."
+                });
+            }
         }
 
         if (Include("gpu", "display", "drivers", "peripherals", "audio", "thermal"))
@@ -1112,11 +1164,14 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                 for (var i = 0; i < scopedErrors.Count; i++)
                 {
                     var error = scopedErrors[i];
+                    var description = string.IsNullOrWhiteSpace(error.Description)
+                        ? DeviceErrorClassifier.Describe(error)
+                        : error.Description;
                     proof.Add(new AutomaticDiagnosisProof
                     {
                         MetricId = DeviceErrorAttribution.MetricId(error), Label = error.Name,
                         Value = $"Device Manager code {error.ErrorCode}", Status = "high",
-                        Meaning = error.Description + " Review this specific code before choosing a repair."
+                        Meaning = $"{description} Review this specific code before choosing a repair."
                     });
                 }
             }
@@ -1170,6 +1225,19 @@ public sealed class AutomaticDiagnosisService : IAutomaticDiagnosisService
                     : $"AC Power ({hw.ActivePowerPlan})",
                 Status = "info",
                 Meaning = $"{hw.OsVersion} on {hw.DeviceName} ({hw.DeviceType})."
+            });
+        }
+
+        if ((Include("os", "startup", "drivers") || scenarioId is "slow-system" or "stuttering-freezing" or "slow-boot") &&
+            hw.PendingRebootRequired == true)
+        {
+            proof.Add(new AutomaticDiagnosisProof
+            {
+                MetricId = "os_pending_reboot",
+                Label = "Pending Windows restart",
+                Value = "Restart pending",
+                Status = "elevated",
+                Meaning = "Windows has pending updates or system changes waiting for a restart, which can affect responsiveness and block installations."
             });
         }
 

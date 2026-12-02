@@ -1,5 +1,7 @@
 import CheckReadings from '../components/CheckReadings';
+import { CheckBuiltInToolsSection } from '../components/DeviceDiagnosticPanels';
 import { getApiErrorMessage } from '../lib/apiErrorMessage';
+import type { DriveHealthTarget } from '../lib/builtInToolsSelection';
 import CheckNextSteps from '../components/CheckNextSteps';
 import ResultDetails from '../components/ResultDetails';
 import WindowsToolGuide from '../components/WindowsToolGuide';
@@ -130,6 +132,7 @@ interface DiagnosticReport {
   verification_target?: VerificationTarget;
 
   session_id?: string;
+  drive_health_targets?: DriveHealthTarget[];
 
   resolution_status?: string;
   resolution_checked_at?: string | null;
@@ -643,14 +646,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
     );
 
   const [
-    commandId,
-    setCommandId,
-  ] =
-    useState<string | null>(
-      null,
-    );
-
-  const [
     snapshot,
     setSnapshot,
   ] =
@@ -703,6 +698,22 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
       null,
     );
   const [preflightFailed, setPreflightFailed] = useState(false);
+  const [showBeginnerGuide, setShowBeginnerGuide] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('rigmd:hideCheckGuide') !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const dismissBeginnerGuide = () => {
+    setShowBeginnerGuide(false);
+    try {
+      window.localStorage.setItem('rigmd:hideCheckGuide', '1');
+    } catch {
+      // Ignore storage availability issues in constrained webviews.
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -966,7 +977,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
       [],
     );
     setError(null);
-    setCommandId(null);
 
     setDiagnosisStage(
       'idle',
@@ -1084,7 +1094,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
         'requesting',
       );
 
-      setCommandId(null);
       setSnapshot(null);
       setReport(null);
       setRemediationActions(
@@ -1496,7 +1505,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
         'idle',
       );
 
-      setCommandId(null);
       setSnapshot(null);
       setReport(null);
 
@@ -1538,16 +1546,57 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
               className={`overflow-hidden rounded-2xl border ${softPanelStyle}`}
             >
               <div className="border-b border-[var(--rigmd-border)] px-5 py-4">
-                <div className="flex items-start gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
-                    <ScanSearch size={22} />
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-cyan-400/25 bg-cyan-400/10 text-cyan-300">
+                      <ScanSearch size={22} />
+                    </div>
+
+                    <div>
+                      <h2 className="text-lg font-bold text-white">Choose a check</h2>
+                      <p className="mt-1 text-sm text-slate-400">Review the whole computer, select parts, or start with a symptom.</p>
+                    </div>
                   </div>
 
-                  <div>
-                    <h2 className="text-lg font-bold text-white">Choose a check</h2>
-                    <p className="mt-1 text-sm text-slate-400">Review the whole computer, select parts, or start with a symptom.</p>
-                  </div>
+                  <button
+                    type="button"
+                    aria-expanded={showBeginnerGuide}
+                    onClick={() => setShowBeginnerGuide((open) => !open)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/25 bg-cyan-400/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-400/15"
+                  >
+                    <Info size={14} aria-hidden="true" />
+                    {showBeginnerGuide ? 'Hide quick guide' : 'How RigMD checks work'}
+                  </button>
                 </div>
+
+                {showBeginnerGuide && (
+                  <div className="mt-4 rounded-xl border border-cyan-400/20 bg-[#0b151d] p-4 text-xs text-slate-300">
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="font-semibold text-cyan-200">Quick guide before you begin</p>
+                      <button
+                        type="button"
+                        onClick={dismissBeginnerGuide}
+                        className="shrink-0 text-xs font-medium text-slate-400 underline hover:text-white"
+                      >
+                        Got it
+                      </button>
+                    </div>
+                    <ol className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <li className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
+                        <span className="block font-semibold text-white">1. Read-only scan first</span>
+                        <span className="mt-0.5 block leading-relaxed text-slate-400">Checking your device only reads Windows status and measurements. Nothing is changed or deleted.</span>
+                      </li>
+                      <li className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
+                        <span className="block font-semibold text-white">2. Plain-English evidence</span>
+                        <span className="mt-0.5 block leading-relaxed text-slate-400">You will see exact measurements alongside what RigMD could or could not verify.</span>
+                      </li>
+                      <li className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5">
+                        <span className="block font-semibold text-white">3. Approval required for fixes</span>
+                        <span className="mt-0.5 block leading-relaxed text-slate-400">If an action is offered, RigMD previews what will change and waits for your explicit approval.</span>
+                      </li>
+                    </ol>
+                  </div>
+                )}
               </div>
 
               <div className="p-4 sm:p-5">
@@ -2080,12 +2129,6 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
                           <p className="mt-1 text-xs leading-relaxed text-slate-400">
                             These readings were used for the result below.
                           </p>
-
-                        {commandId && (
-                          <p className="mt-2 break-all font-mono text-xs text-slate-600">
-                            Scan reference: {commandId}
-                          </p>
-                        )}
                       </div>
                     </div>
                   </div>
@@ -2234,6 +2277,8 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
 
                 <CheckReadings check={report} />
 
+                <CheckBuiltInToolsSection report={report} />
+
                 {!isNoActiveIssue(
                   report,
                 ) && (
@@ -2245,7 +2290,7 @@ export default function NewDiagnosisView({onDiagnosisComplete, initialComponentI
                             size={14}
                             className="text-cyan-400"
                           />
-                          Windows Tool: {getVerificationTarget()}
+                          Suggested Windows tool: {getVerificationTarget()}
                         </p>
 
                         <p className="mt-1 text-xs leading-relaxed text-slate-400">

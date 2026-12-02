@@ -210,8 +210,10 @@ export interface GpuAdapterReading {
 
 export interface HardwareStats {
   device_name: string;
+  system_model?: string | null;
   inventory_captured_at_utc?: string;
   os_architecture?: string;
+  pending_reboot_required?: boolean | null;
   volume_space?: { free_gb: number; usage_percent: number } | null;
   device_type?: string;
   active_power_plan?: string;
@@ -231,6 +233,7 @@ export interface HardwareStats {
     has_default_gateway?: boolean;
     has_dns_servers?: boolean;
     dns_resolution_succeeded?: boolean;
+    https_reachable?: boolean | null;
     wifi_signal_strength: number | null;
     mac_address: string;
     ip_address: string;
@@ -245,13 +248,18 @@ export interface HardwareStats {
   device_errors?: Array<{
     name: string;
     device_id: string;
+    pnp_class?: string;
     error_code: number;
+    error_category?: 'driver_missing' | 'disabled' | 'disconnected' | 'fault' | 'ok' | string;
+    error_meaning?: string;
+    hardware_hint?: string;
     description: string;
   }>;
   os_version: string;
   system_age: string;
   chipset_driver: string;
   storage_type: string;
+  windows_volume?: string | null;
   storage_drives?: Array<{
     model: string;
     type: string;
@@ -259,6 +267,7 @@ export interface HardwareStats {
     interface: string;
     media_type?: string | null;
     bus_type?: string | null;
+    health_identity?: string | null;
     detection_source?: string | null;
     disk_index?: number | null;
     used_gb?: number | null;
@@ -290,6 +299,7 @@ export interface HardwareStats {
     usage_source?: string;
     usage_captured_at_utc?: string | null;
     usage_window_seconds?: number | null;
+    usage_sample_count?: number | null;
     cores: number | null;
     threads: number | null;
     frequency_mhz: number;

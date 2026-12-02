@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using RigMD.Application.Contracts.Autonomy;
 using RigMD.Application.Contracts.Providers;
 using RigMD.Application.Models;
+using RigMD.Infrastructure.Windows;
 
 namespace RigMD.Infrastructure.Remediation.Tools.Diagnostic;
 
@@ -84,6 +85,7 @@ public class InspectNetworkConnectivityTool : IRigMdAgentTool
         bool liveDnsOk = false;
         long dnsLookupMs = 0;
         var resolvedAddresses = new List<string>();
+        IPAddress[] resolvedIpAddresses = Array.Empty<IPAddress>();
         string? dnsError = null;
 
         var sw = Stopwatch.StartNew();
@@ -92,6 +94,7 @@ public class InspectNetworkConnectivityTool : IRigMdAgentTool
             var addresses = await Dns.GetHostAddressesAsync(targetHost, cancellationToken);
             sw.Stop();
             dnsLookupMs = sw.ElapsedMilliseconds;
+            resolvedIpAddresses = addresses;
             resolvedAddresses = addresses.Select(a => a.ToString()).Take(4).ToList();
             liveDnsOk = resolvedAddresses.Count > 0;
         }
@@ -117,6 +120,13 @@ public class InspectNetworkConnectivityTool : IRigMdAgentTool
             pingStatus = ex.Message;
         }
 
+        bool? liveHttpsReachable = null;
+        if (livePingMs == null && liveDnsOk && resolvedIpAddresses.Length > 0)
+        {
+            liveHttpsReachable = await WindowsNetworkProvider.ProbeHttpsPort443Async(resolvedIpAddresses, cancellationToken);
+        }
+        var icmpFilteredLikely = livePingMs == null && liveDnsOk && liveHttpsReachable == true;
+
         var payload = new
         {
             capturedAtUtc = DateTimeOffset.UtcNow,
@@ -128,6 +138,7 @@ public class InspectNetworkConnectivityTool : IRigMdAgentTool
             hasIpv4Address = net.HasIpv4Address,
             hasDefaultGateway = net.HasDefaultGateway,
             hasDnsServers = net.HasDnsServers,
+            httpsReachable = net.HttpsReachable,
             isWifi = net.IsWifi,
             wifiSignalStrengthPercent = net.WifiSignalStrength,
             packetLossPercent = net.PacketLossPercent,
@@ -139,12 +150,17 @@ public class InspectNetworkConnectivityTool : IRigMdAgentTool
                 resolvedAddresses,
                 dnsError,
                 pingStatus,
-                pingLatencyMs = livePingMs
+                pingLatencyMs = livePingMs,
+                httpsReachable = liveHttpsReachable,
+                icmpFilteredLikely
             }
         };
 
+        var httpsSummary = liveHttpsReachable.HasValue
+            ? $", HTTPS={(liveHttpsReachable.Value ? "Reachable on port 443 (ICMP ping likely filtered)" : "Unreachable on port 443")}"
+            : string.Empty;
         var summary =
-            $"Adapter '{net.AdapterName}' (Active: {net.HasActiveAdapter}, Gateway: {net.HasDefaultGateway}, DNS Servers: {net.HasDnsServers}). Probe '{targetHost}': DNS={(liveDnsOk ? $"OK ({dnsLookupMs} ms)" : $"FAILED ({dnsError})")}, Ping={(livePingMs.HasValue ? $"{livePingMs} ms" : pingStatus ?? "N/A")}.";
+            $"Adapter '{net.AdapterName}' (Active: {net.HasActiveAdapter}, Gateway: {net.HasDefaultGateway}, DNS Servers: {net.HasDnsServers}). Probe '{targetHost}': DNS={(liveDnsOk ? $"OK ({dnsLookupMs} ms)" : $"FAILED ({dnsError})")}, Ping={(livePingMs.HasValue ? $"{livePingMs} ms" : pingStatus ?? "N/A")}{httpsSummary}.";
 
         return new AgentToolExecutionResult
         {

@@ -9,21 +9,25 @@ public class WmiMotherboardProvider : IMotherboardProvider
     {
         try
         {
-            using var searcher = new ManagementObjectSearcher("SELECT Product FROM Win32_BaseBoard");
-            foreach (var obj in searcher.Get())
+            using var searcher = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");
+            searcher.Options.Timeout = TimeSpan.FromSeconds(2);
+            foreach (ManagementObject obj in searcher.Get())
+            using (obj)
             {
-                var product = obj["Product"]?.ToString();
-                if (!string.IsNullOrWhiteSpace(product))
+                var combined = HardwareIdentitySanitizer.CombineVendorAndModel(
+                    obj["Manufacturer"]?.ToString(),
+                    obj["Product"]?.ToString());
+                if (!string.IsNullOrWhiteSpace(combined))
                 {
-                    return $"{product.Trim()} (Auto-Managed)";
+                    return combined;
                 }
             }
         }
         catch
         {
-            // Ignore
+            // Ignore WMI query failure and fall back to Unavailable.
         }
 
-        return "Standard/Auto-Managed";
+        return "Unavailable";
     }
 }
