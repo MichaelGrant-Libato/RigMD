@@ -20,12 +20,23 @@ let homes=0,inventories=0,sensors=0,inventoryMode='hold',releaseInventory,releas
 let sessionsHeld=false,alertsMode='hold',warningRequests=0,summaryMode='ready';
 let homeHeld=true,releaseHome,homeMode='ready',recheckMode='fail',recheckCount=0,feedbackSaves=0;const feedbackBySession=new Map(); let recoveryBlocked=false; const loadedAssets=[];
 let workloadFixture=null, networkFixture=null, actionRequests=0;
+let serveTemperatureFixture=false, acceptTemperatureSocket;
+const temperatureSocket=new Promise(resolve=>{acceptTemperatureSocket=resolve;});
+const signalRSeparator='\u001e';
 const browser=await chromium.launch({channel:'msedge',headless:true});
 try {
  const context=await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
  await context.addInitScript(token=>{Object.defineProperty(window,'__rigmdLocalApiToken',{value:token});window.__startupMessages=[];window.chrome||={};window.chrome.webview={postMessage:m=>window.__startupMessages.push(m)};},token);
+ await context.routeWebSocket(/\/hubs\/telemetry(?:\?|$)/,socket=>{
+  socket.onMessage(message=>{
+   if (String(message).split(signalRSeparator)[0] !== '{"protocol":"json","version":1}') return;
+   socket.send('{}'+signalRSeparator);
+   acceptTemperatureSocket(socket);
+  });
+ });
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url()),p=url.pathname; if(p.startsWith('/assets/'))loadedAssets.push(p);
+  if(serveTemperatureFixture&&p==='/hubs/telemetry/negotiate')return route.fulfill({json:{negotiateVersion:1,connectionId:'fixture',connectionToken:'fixture',availableTransports:[{transport:'WebSockets',transferFormats:['Text']}]}});
   if(p.startsWith('/hubs/')){sensors++;return route.fulfill({status:503,json:{error:'Synthetic test has no sensor stream'}});}
   if(!p.startsWith('/api/'))return route.continue();
   if(p==='/api/home/overview'){homes++;if(homeHeld)await new Promise(resolve=>releaseHome=resolve);if(homeMode==='fail')return route.fulfill({status:503,json:{error:'Synthetic Home failure'}});return route.fulfill({json:{scope:'essential',capturedAt:new Date().toISOString(),deviceName:'TEST-PC',cpu:{name:'Synthetic CPU',usagePercent:readingsAvailable?cpuValue:null,state:readingsAvailable?'measured':'unavailable',source:'Test fixture',capturedAt:readingsAvailable?new Date().toISOString():null,windowSeconds:readingsAvailable?1:null},memory:{totalGb:readingsAvailable?16:null,usedGb:readingsAvailable?memoryValue*16/100:null,usagePercent:readingsAvailable?memoryValue:null},storageQuerySucceeded:readingsAvailable,volumes:[{drive:'X:\\',totalGb:readingsAvailable?100:null,usedGb:readingsAvailable?spaceValue:null,usagePercent:readingsAvailable?spaceValue:null}],network:{querySucceeded:readingsAvailable,hasActiveAdapter:readingsAvailable?true:null,hasIpv4Address:readingsAvailable?hasIp:null,hasDefaultGateway:readingsAvailable?true:null,hasDnsServers:readingsAvailable?true:null,kind:readingsAvailable?'wired':null,ipAddress:readingsAvailable&&hasIp?'192.0.2.10':null}}});}
@@ -117,11 +128,43 @@ try {
  const still=await logoMotion.evaluate(el=>getComputedStyle(el).transform);await pause(250);
  assert.equal(await logoMotion.evaluate(el=>getComputedStyle(el).transform),still);
  checks.push('React splash stays while essential readings are pending, respects reduced motion, and does not report fake completion.');
- homeHeld=false;releaseHome();
+ serveTemperatureFixture=true;homeHeld=false;releaseHome();
  await splash.waitFor({state:'detached'});
  await page.waitForFunction(()=>window.__startupMessages.some(m=>m.type==='rigmd:dashboard-ready'));
  assert.equal(await page.evaluate(()=>window.__startupMessages.find(m=>m.type==='rigmd:dashboard-ready').outcome),'completed');
  checks.push('Splash exits on actual Home readiness; desktop readiness is reported afterward.');
+
+ const socket=await Promise.race([temperatureSocket,pause(5000).then(()=>assert.fail('The temperature fixture did not connect.'))]);
+ const publishTemperature=(target,reading)=>socket.send(JSON.stringify({type:1,target,arguments:[reading]})+signalRSeparator);
+ const degrees=/^\d+°C$/;
+ const cpuCard=page.getByRole('heading',{name:'CPU activity',exact:true}).locator('../..');
+ const gpuCard=page.getByRole('heading',{name:'GPU',exact:true}).locator('../..');
+ assert.equal(await cpuCard.getByText(degrees).count(),0);
+ const gpuStamp=new Date().toISOString();
+ publishTemperature('ReceiveGpuTelemetry',{capturedAtUtc:gpuStamp,gpuAdapters:[{id:'fixture-gpu',name:'Fixture GPU',type:'Dedicated',
+  usagePercent:28,capturedAtUtc:gpuStamp,temperatureCelsius:51,temperatureCapturedAtUtc:gpuStamp,temperatureSource:'Fixture GPU sensor'}]});
+ await gpuCard.getByText('51°C',{exact:true}).waitFor();
+ assert.equal(await cpuCard.getByText(degrees).count(),0);
+ const publishCpuTemperature=(sensorAgeMs=0,sensorIdentifier='fixture-cpu')=>{
+  const now=Date.now();
+  publishTemperature('ReceiveTelemetry',{capturedAtUtc:new Date(now).toISOString(),cpuTempCelsius:59.6,
+   cpuTemperatureSensorIdentifier:sensorIdentifier,cpuTemperatureCapturedAtUtc:new Date(now-sensorAgeMs).toISOString(),cpuTemperatureSource:'Fixture CPU sensor'});
+ };
+ publishCpuTemperature();
+ const homeCpuTemperature=cpuCard.getByText('60°C',{exact:true});
+ await homeCpuTemperature.waitFor();
+ assert.equal(await homeCpuTemperature.getAttribute('title'),'Fixture CPU sensor');
+ assert.equal(await gpuCard.getByText('51°C',{exact:true}).count(),1);
+ await page.getByRole('region',{name:'Essential device readings'}).screenshot({path:path.join(root,'home-temperature-readings.png')});
+ publishCpuTemperature(10000);
+ await homeCpuTemperature.waitFor({state:'hidden'});
+ publishCpuTemperature();
+ await homeCpuTemperature.waitFor();
+ publishCpuTemperature(0,null);
+ await homeCpuTemperature.waitFor({state:'hidden'});
+ assert.equal(await cpuCard.getByText(degrees).count(),0);
+ serveTemperatureFixture=false;
+ checks.push('Home shows GPU temperature independently and adds CPU temperature only for a fresh reading from an identified sensor.');
 
  const notesToggle=page.locator('summary').filter({ hasText:'Your notes' });
  const notes=notesToggle.locator('..');
