@@ -18,9 +18,12 @@ export async function loadReportData(fetchReport: ReportFetch, signal: AbortSign
     throw new Error('Saved checks could not be verified.');
   }
   signal.throwIfAborted();
+  return { sessions: sortSessionsNewestFirst(rows as SessionSummary[]) };
+}
 
-  // Read the summary after the checks, then publish neither result until both are verified.
-  const summaryResponse = await fetchReport('/api/dashboard/summary', options);
+export async function loadReportHistorySummary(fetchReport: ReportFetch, sessionCount: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const summaryResponse = await fetchReport('/api/dashboard/summary', { signal, cache: 'no-store' });
   if (!summaryResponse.ok) throw new Error('The saved-history summary could not be loaded.');
   const summary: unknown = await summaryResponse.json();
   const totals = record(summary) ? summary.totals : null;
@@ -28,9 +31,9 @@ export async function loadReportData(fetchReport: ReportFetch, signal: AbortSign
     || !['total_sessions', 'this_month_count', 'escalated_count'].every(key => count(totals[key]))
     || !count(summary.recurring_issues_count) || !count(summary.warning_signs_active_count)
     || typeof summary.server_time !== 'string' || !Number.isFinite(Date.parse(summary.server_time))
-    || Number(totals.total_sessions) < rows.length) {
+    || Number(totals.total_sessions) < sessionCount) {
     throw new Error('The saved-history summary could not be verified.');
   }
   signal.throwIfAborted();
-  return { sessions: sortSessionsNewestFirst(rows as SessionSummary[]), dashboard: summary as unknown as DashboardSummary };
+  return summary as unknown as DashboardSummary;
 }

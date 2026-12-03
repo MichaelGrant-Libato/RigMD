@@ -6,7 +6,7 @@ export type ReportActionRun = {
   attempts: Array<{ action_code: string; created_at: string; verification_status?: string | null;
     execution_summary?: string | null; proof?: ReportActionProof[] }>;
 };
-export type ReportActionHistory = { runs: ReportActionRun[]; unavailable?: boolean };
+export type ReportActionHistory = { runs: ReportActionRun[] };
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const optionalText = (value: unknown) => value == null || typeof value === 'string';
