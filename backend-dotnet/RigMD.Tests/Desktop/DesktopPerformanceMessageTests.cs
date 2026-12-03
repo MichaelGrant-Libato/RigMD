@@ -10,7 +10,7 @@ public sealed class DesktopPerformanceMessageTests
     public void OnlyKnownReadyOutcomesFromTrustedOriginAreAccepted(string outcome)
     {
         var json = "{\"type\":\"rigmd:dashboard-ready\",\"outcome\":\"" + outcome + "\"}";
-        Assert.True(DesktopPerformanceMessage.TryReadDashboardReady("http://localhost:5273/", json, out var parsed)); Assert.Equal(outcome, parsed);
+        Assert.True(DesktopPerformanceMessage.TryReadDashboardReady("https://127.0.0.1:5274/", json, out var parsed)); Assert.Equal(outcome, parsed);
         Assert.False(DesktopPerformanceMessage.TryReadDashboardReady("https://evil.test/", json, out _));
         Assert.False(DesktopPerformanceMessage.TryReadDashboardReady("http://localhost:5273.evil.test/", json, out _));
     }
@@ -19,5 +19,5 @@ public sealed class DesktopPerformanceMessageTests
     [InlineData("{")]
     [InlineData("{\"type\":true,\"outcome\":\"completed\"}")]
     [InlineData("{\"type\":\"rigmd:dashboard-ready\",\"outcome\":\"repaired\"}")]
-    public void MalformedMessagesCannotReportAStartupPass(string json) => Assert.False(DesktopPerformanceMessage.TryReadDashboardReady("http://localhost:5273/", json, out _));
+    public void MalformedMessagesCannotReportAStartupPass(string json) => Assert.False(DesktopPerformanceMessage.TryReadDashboardReady("https://127.0.0.1:5274/", json, out _));
 }

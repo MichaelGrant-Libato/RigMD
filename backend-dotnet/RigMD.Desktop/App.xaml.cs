@@ -1,12 +1,13 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
+using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using RigMD.Api.Services;
 
 namespace RigMD.Desktop;
 
@@ -30,12 +31,6 @@ public partial class App : System.Windows.Application
     private Process? _apiProcess;
     private IntPtr _jobHandle = IntPtr.Zero;
     private readonly string _localApiToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-
-    private const string ApiHost = "localhost";
-    private const int ApiPort = 5273;
-
-    private static readonly string ApiUrl =
-        $"http{Uri.SchemeDelimiter}{ApiHost}:{ApiPort}";
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -63,21 +58,25 @@ public partial class App : System.Windows.Application
 
         try
         {
+            var pipeName = Guid.NewGuid().ToString("N");
+            using var startupPipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             var phaseWatch = Stopwatch.StartNew();
-            StartApiProcess();
+            StartApiProcess(pipeName);
             ApiStartDurationMs = phaseWatch.Elapsed.TotalMilliseconds;
 
             phaseWatch.Restart();
             using var startupCancellation = new CancellationTokenSource();
             var readiness = Task.Run(async () =>
             {
-                await WaitForApiReady(startupCancellation.Token).ConfigureAwait(false);
+                var connection = await DesktopApiConnection.ConnectAsync(startupPipe, _apiProcess!, startupCancellation.Token).ConfigureAwait(false);
                 ApiReadyDurationMs = phaseWatch.Elapsed.TotalMilliseconds;
+                return connection;
             });
             try
             {
                 // Build WPF controls on the UI thread while the child service is preparing.
-                var window = new MainWindow(_localApiToken, readiness);
+                var window = new MainWindow(_localApiToken, readiness, () => _apiProcess is { HasExited: false });
                 MainWindow = window;
                 window.Show();
                 await readiness;
@@ -101,7 +100,7 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void StartApiProcess()
+    private void StartApiProcess(string pipeName)
     {
         var apiExe = DesktopApiLocation.Resolve(AppDomain.CurrentDomain.BaseDirectory);
         var apiDirectory = Path.GetDirectoryName(apiExe)!;
@@ -145,10 +144,8 @@ public partial class App : System.Windows.Application
             "DOTNET_ENVIRONMENT"] = "Production";
 #endif
 
-        _apiProcess.StartInfo.EnvironmentVariables[
-            "ASPNETCORE_URLS"] = ApiUrl;
-        _apiProcess.StartInfo.EnvironmentVariables[
-            "RIGMD_LOCAL_API_TOKEN"] = _localApiToken;
+        _apiProcess.StartInfo.EnvironmentVariables[DesktopApiTransport.PipeEnvironmentVariable] = pipeName;
+        _apiProcess.StartInfo.EnvironmentVariables[LocalApiSession.EnvironmentVariable] = _localApiToken;
 
         if (!_apiProcess.Start())
         {
@@ -160,7 +157,7 @@ public partial class App : System.Windows.Application
     }
 
     /// <summary>
-    /// Cleans up any orphaned RigMD.Api processes from a prior crash before binding port 5273.
+    /// Cleans up any orphaned RigMD.Api processes from a prior crash before binding the local listeners.
     /// Safe because the Single-Instance Mutex guarantees no other RigMD.Desktop instance is active.
     /// </summary>
     private static void KillStaleApiProcesses(string expectedApiPath)
@@ -241,19 +238,6 @@ public partial class App : System.Windows.Application
         {
             // Fallback to --parent-pid watcher in RigMD.Api if Job Object assignment is restricted
         }
-    }
-
-    private async Task WaitForApiReady(CancellationToken cancellationToken)
-    {
-        // Loopback readiness should not wait on a system proxy or a long connection retry.
-        using var client = new HttpClient(new SocketsHttpHandler
-        {
-            UseProxy = false,
-            AllowAutoRedirect = false,
-            ConnectTimeout = TimeSpan.FromMilliseconds(250)
-        }) { Timeout = TimeSpan.FromSeconds(2) };
-        await DesktopApiReadiness.WaitAsync(client, new Uri(ApiUrl),
-            () => _apiProcess == null || _apiProcess.HasExited, cancellationToken: cancellationToken);
     }
 
     protected override void OnExit(ExitEventArgs e)

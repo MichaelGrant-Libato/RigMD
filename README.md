@@ -294,6 +294,8 @@ dotnet build
 dotnet run --project RigMD.Desktop
 ```
 
+The desktop verifies the child API through a Windows named pipe and uses pinned HTTPS on `127.0.0.1:5274`. Port `5273` serves the browser account connection callback in desktop mode.
+
 #### Option 2: API & Browser Interface
 Run the backend API directly in one terminal:
 
@@ -372,7 +374,7 @@ Current automated test coverage includes:
 * **Local SQLite is the Source of Truth:** RigMD automatically creates and upgrades its local SQLite database on launch at `%LocalAppData%\RigMD\rigmd.db` with WAL (Write-Ahead Logging) enabled.
 * **Local history:** RigMD keeps saved checks in SQLite on this Windows account. Cloud account connection provides access to optional Gemini assistance.
 
-### 2. Port 5273 Already in Use
+### 2. Local Port 5273 or 5274 Already in Use
 * If an orphaned `RigMD.Api.exe` process is still running from a previous debugger session, kill it in PowerShell:
   ```powershell
   Stop-Process -Name "RigMD.Api" -Force

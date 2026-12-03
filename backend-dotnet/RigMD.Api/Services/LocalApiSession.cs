@@ -13,6 +13,15 @@ public sealed class LocalApiSession
         _token = ParseToken(token);
     }
 
+    public bool IsConfigured => _token != null;
+
+    internal static LocalApiSession TakeFromEnvironment()
+    {
+        var token = Environment.GetEnvironmentVariable(EnvironmentVariable);
+        Environment.SetEnvironmentVariable(EnvironmentVariable, null);
+        return new LocalApiSession(token);
+    }
+
     public bool IsValid(string? suppliedToken)
     {
         var candidate = ParseToken(suppliedToken);

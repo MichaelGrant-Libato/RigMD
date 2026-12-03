@@ -1,6 +1,7 @@
 using System;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using RigMD.Api.Services;
 
 namespace RigMD.Desktop;
 
@@ -9,9 +10,7 @@ public sealed record DesktopReportExportRequest(string RequestId, string FileNam
     public static bool TryParse(string source, string json, out DesktopReportExportRequest? request)
     {
         request = null;
-        if (!Uri.TryCreate(source, UriKind.Absolute, out var origin) ||
-            origin.GetLeftPart(UriPartial.Authority) != "http://localhost:5273" ||
-            json.Length > 1024)
+        if (!DesktopApiTransport.IsDesktopOrigin(source) || json.Length > 1024)
             return false;
 
         try

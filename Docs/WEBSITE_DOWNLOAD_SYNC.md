@@ -9,9 +9,9 @@ GitHub hosts the installer and its approved download record. The Download RigMD 
 
 ## Publish a release
 
-1. Build from a clean Git commit. Create the version tag from that exact commit.
+1. Build from a clean Git commit. Pass `-SigningCertificateThumbprint` to `installer/build-installer.ps1` to sign the installer before the build records its checksum. The code-signing certificate and private key must be available in `Cert:\CurrentUser\My`. Use `-TimestampServer` with the publisher's timestamp service. Create the version tag from the exact build commit.
 2. Attach `RigMD-Setup.exe` or `RigMD-Setup-vX.Y.Z.exe`, plus the unedited `release-manifest.json` or `release-manifest-vX.Y.Z.json` produced by the installer build. Publish the release once both uploads finish.
-3. The workflow checks the published tag, manifest source revision, installer size, GitHub asset digest and download URL. Once those checks pass, the workflow sets `website-download.json` on the dedicated `website-download` branch using the built-in GitHub Actions token. The workflow creates that branch on the first promotion. Rerunning the same build is safe. Older versions and conflicting replacements leave the active record in place.
+3. Set the Actions variable `RIGMD_SIGNER_CERT_SHA256` to the SHA-256 fingerprint of the publisher's signing certificate. The Windows runner checks the published tag, manifest and GitHub asset digest, then independently hashes the downloaded installer and verifies its embedded Authenticode signature against that fingerprint. Once the checks pass, the workflow writes `website-download.json` to the `website-download` branch using the built-in GitHub Actions token. Rerunning the same build is safe. Older versions and conflicting replacements leave the active record in place.
 4. The workflow checks the live download endpoint for the approved version and URL. If GitHub has updated the record and the website still reports the previous release, check the production deployment and rerun. Confirm the page label and Windows download agree.
 
 The workflow skips GitHub prereleases by default. To use the site as the capstone prerelease channel, set the Actions variable `RIGMD_PROMOTE_PRERELEASES=true`. The release's GitHub prerelease flag controls this selection. The website includes a prerelease label when the promoted record carries that flag.

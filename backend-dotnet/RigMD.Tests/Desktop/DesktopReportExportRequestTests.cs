@@ -11,7 +11,7 @@ public class DesktopReportExportRequestTests
     [Fact]
     public void AcceptsOnlyTheTrustedLocalPageAndASuggestedPdfName()
     {
-        Assert.True(DesktopReportExportRequest.TryParse("http://localhost:5273/reports", Payload(), out var request));
+        Assert.True(DesktopReportExportRequest.TryParse("https://127.0.0.1:5274/reports", Payload(), out var request));
         Assert.Equal("test-123", request!.RequestId);
         Assert.Equal("RigMD-Device-Report-S-127-2026-10-27.pdf", request.FileName);
     }
@@ -33,7 +33,7 @@ public class DesktopReportExportRequestTests
     [InlineData("RigMD-Device-Report-test.pdf.exe")]
     [InlineData("RigMD-Device-Report-<script>.pdf")]
     public void RejectsPathsAndNonPdfSuggestedNames(string filename) =>
-        Assert.False(DesktopReportExportRequest.TryParse("http://localhost:5273", Payload(filename), out _));
+        Assert.False(DesktopReportExportRequest.TryParse("https://127.0.0.1:5274", Payload(filename), out _));
 
     [Theory]
     [InlineData("[]")]
@@ -43,13 +43,13 @@ public class DesktopReportExportRequestTests
     [InlineData("{\"type\":123}")]
     [InlineData("{\"type\":\"rigmd:save-report-pdf\",\"requestId\":123,\"filename\":true}")]
     public void RejectsMalformedRequestsWithoutThrowing(string message) =>
-        Assert.False(DesktopReportExportRequest.TryParse("http://localhost:5273", message, out _));
+        Assert.False(DesktopReportExportRequest.TryParse("https://127.0.0.1:5274", message, out _));
 
     [Fact]
     public void RejectsOversizedOrInvalidRequestIdentifiers()
     {
-        Assert.False(DesktopReportExportRequest.TryParse("http://localhost:5273", Payload(id: new string('a', 81)), out _));
-        Assert.False(DesktopReportExportRequest.TryParse("http://localhost:5273", Payload(id: "id\nother"), out _));
-        Assert.False(DesktopReportExportRequest.TryParse("http://localhost:5273", new string(' ', 1025), out _));
+        Assert.False(DesktopReportExportRequest.TryParse("https://127.0.0.1:5274", Payload(id: new string('a', 81)), out _));
+        Assert.False(DesktopReportExportRequest.TryParse("https://127.0.0.1:5274", Payload(id: "id\nother"), out _));
+        Assert.False(DesktopReportExportRequest.TryParse("https://127.0.0.1:5274", new string(' ', 1025), out _));
     }
 }

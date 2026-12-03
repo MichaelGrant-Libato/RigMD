@@ -1,5 +1,5 @@
-using System;
 using System.Text.Json;
+using RigMD.Api.Services;
 
 namespace RigMD.Desktop;
 
@@ -11,7 +11,7 @@ public static class DesktopPerformanceMessage
     private static bool TryRead(string source, string json, string expectedType, out string outcome)
     {
         outcome = string.Empty;
-        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.GetLeftPart(UriPartial.Authority) != "http://localhost:5273" || json.Length > 256) return false;
+        if (!DesktopApiTransport.IsDesktopOrigin(source) || json.Length > 256) return false;
         try
         {
             using var document = JsonDocument.Parse(json);

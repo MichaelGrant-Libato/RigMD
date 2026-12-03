@@ -105,6 +105,33 @@ public class LocalApiSecurityTests
         Assert.Equal(403, context.Response.StatusCode);
     }
 
+    [Theory]
+    [InlineData(DesktopApiTransport.Origin, true)]
+    [InlineData("http://localhost:5273", false)]
+    [InlineData("http://localhost:5173", false)]
+    public async Task DesktopHttpsListenerAcceptsOnlyItsOwnBrowserOrigin(string origin, bool allowed)
+    {
+        var context = Request("/hubs/telemetry", Token);
+        context.Request.Scheme = "https";
+        context.Connection.LocalPort = DesktopApiTransport.ApiPort;
+        context.Request.Headers.Origin = origin;
+        Assert.Equal(allowed, await Authenticate(context));
+    }
+
+    [Fact]
+    public void StartupConsumesTheEnvironmentVariableAndRetainsTheSessionCredential()
+    {
+        var previous = Environment.GetEnvironmentVariable(LocalApiSession.EnvironmentVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(LocalApiSession.EnvironmentVariable, Token);
+            var session = LocalApiSession.TakeFromEnvironment();
+            Assert.Null(Environment.GetEnvironmentVariable(LocalApiSession.EnvironmentVariable));
+            Assert.True(session.IsValid(Token));
+        }
+        finally { Environment.SetEnvironmentVariable(LocalApiSession.EnvironmentVariable, previous); }
+    }
+
     [Fact]
     public async Task CrossSiteFetch_IsRejected()
     {

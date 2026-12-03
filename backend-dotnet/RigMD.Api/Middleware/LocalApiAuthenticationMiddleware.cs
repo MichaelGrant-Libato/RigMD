@@ -26,9 +26,13 @@ public sealed class LocalApiAuthenticationMiddleware
 
         context.Response.Headers.CacheControl = "no-store";
         var origin = context.Request.Headers.Origin;
+        var desktopListener = context.Request.IsHttps && context.Connection.LocalPort == DesktopApiTransport.ApiPort;
+        var allowedOrigin = origin.Count == 0 || (origin.Count == 1 && (desktopListener
+            ? origin[0] == DesktopApiTransport.Origin
+            : AllowedOrigins.Contains(origin[0] ?? "")));
         if (context.Connection.RemoteIpAddress == null ||
             !IPAddress.IsLoopback(context.Connection.RemoteIpAddress) ||
-            (origin.Count > 0 && (origin.Count != 1 || !AllowedOrigins.Contains(origin[0] ?? ""))) ||
+            !allowedOrigin ||
             string.Equals(context.Request.Headers["Sec-Fetch-Site"], "cross-site", StringComparison.OrdinalIgnoreCase))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;

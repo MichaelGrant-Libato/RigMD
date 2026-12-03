@@ -12,14 +12,16 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
+using RigMD.Api.Services;
 
 namespace RigMD.Desktop;
 
 public partial class MainWindow : Window
 {
     private readonly string _localApiToken;
-    private readonly Task _apiReadiness;
-    private static readonly Uri LocalApiOrigin = new("http://localhost:5273");
+    private readonly Task<DesktopApiConnection> _apiReadiness;
+    private readonly Func<bool> _apiIsRunning;
+    private DesktopApiConnection? _apiConnection;
     private bool _startupRecorded;
     private bool _summaryRecorded;
     private readonly Stopwatch _navigationWatch = new();
@@ -29,10 +31,11 @@ public partial class MainWindow : Window
     private bool _exitAllowed;
     private Storyboard? _startupActivityMotion;
 
-    public MainWindow(string localApiToken, Task? apiReadiness = null)
+    public MainWindow(string localApiToken, Task<DesktopApiConnection> apiReadiness, Func<bool> apiIsRunning)
     {
         _localApiToken = localApiToken;
-        _apiReadiness = apiReadiness ?? Task.CompletedTask;
+        _apiReadiness = apiReadiness;
+        _apiIsRunning = apiIsRunning;
         InitializeComponent();
         Browser.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 7, 12, 18);
         Loaded += MainWindow_Loaded;
@@ -77,23 +80,12 @@ public partial class MainWindow : Window
             ConfigureZoomControls();
             Browser.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
             Browser.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
-            Browser.CoreWebView2.NavigationStarting += (_, args) =>
-            {
-                if (_isSavingPdf) { args.Cancel = true; return; }
-                if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var target) ||
-                    target.GetLeftPart(UriPartial.Authority) != LocalApiOrigin.GetLeftPart(UriPartial.Authority))
-                    args.Cancel = true;
-            };
+            Browser.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+            Browser.CoreWebView2.Settings.IsWebMessageEnabled = false;
+            Browser.CoreWebView2.NavigationStarting += (_, args) => args.Cancel = _isSavingPdf ||
+                !_apiIsRunning() || _apiConnection == null || !DesktopApiTransport.IsDesktopOrigin(args.Uri);
+            Browser.CoreWebView2.FrameNavigationStarting += (_, args) => args.Cancel = true;
             Browser.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
-            Browser.CoreWebView2.WebMessageReceived += Browser_WebMessageReceived;
-
-            // Only the trusted local page receives the per-launch credential; never persist it.
-            await Browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                $"if (window.location.origin === {JsonSerializer.Serialize(LocalApiOrigin.GetLeftPart(UriPartial.Authority))}) " +
-                $"Object.defineProperty(window, '__rigmdLocalApiToken', {{ value: {JsonSerializer.Serialize(_localApiToken)}, writable: false, configurable: false }});");
-            await Browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                "if (window.top === window && window.location.origin === 'http://localhost:5273') " +
-                "Object.defineProperty(window, '__rigmdDesktopPdfExport', { value: true, writable: false, configurable: false });");
 
 #if !DEBUG
             // Lock down F12 DevTools, right-click Inspect, and browser accelerator keys in Release/Installed builds
@@ -104,12 +96,21 @@ public partial class MainWindow : Window
 #endif
 
             _webViewDurationMs = phaseWatch.Elapsed.TotalMilliseconds;
-            // Prepare WebView while the API starts; navigate only after its authenticated assets are ready.
-            try { await _apiReadiness; }
+            try { _apiConnection = await _apiReadiness; }
             catch { return; } // App owns the API startup error and shuts down safely.
+
+            Browser.CoreWebView2.ServerCertificateErrorDetected += (_, args) =>
+                args.Action = _apiIsRunning() && _apiConnection.AllowsBrowserCertificate(args.RequestUri, args.ServerCertificate.ToPemEncoding())
+                    ? CoreWebView2ServerCertificateErrorAction.AlwaysAllow
+                    : CoreWebView2ServerCertificateErrorAction.Cancel;
+            Browser.CoreWebView2.WebMessageReceived += Browser_WebMessageReceived;
+            Browser.CoreWebView2.Settings.IsWebMessageEnabled = true;
+            await Browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                $"if (window.top === window && window.location.origin === {JsonSerializer.Serialize(DesktopApiTransport.Origin)}) {{ " +
+                $"Object.defineProperty(window, '__rigmdLocalApiToken', {{ value: {JsonSerializer.Serialize(_localApiToken)}, writable: false, configurable: false }}); " +
+                "Object.defineProperty(window, '__rigmdDesktopPdfExport', { value: true, writable: false, configurable: false }); }");
             _navigationWatch.Restart();
-            Browser.Source = new Uri(
-                "http" + Uri.SchemeDelimiter + "localhost:5273");
+            Browser.Source = new Uri(DesktopApiTransport.Origin);
 
             Browser.Visibility = Visibility.Visible;
             NativeStartupSplash.Visibility = Visibility.Collapsed;
@@ -139,7 +140,13 @@ public partial class MainWindow : Window
         try
         {
             if (new ExitConfirmationDialog(_isSavingPdf) { Owner = this }.ShowDialog() != true) return;
-            using var client = new HttpClient { BaseAddress = LocalApiOrigin, Timeout = TimeSpan.FromSeconds(5) };
+            if (_apiConnection == null)
+            {
+                _exitAllowed = true;
+                Close();
+                return;
+            }
+            using var client = _apiConnection.CreateClient(TimeSpan.FromSeconds(5));
             client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _localApiToken);
             using var response = await client.PostAsync("/api/desktop/prepare-exit", null);
             if (!response.IsSuccessStatusCode)
@@ -159,8 +166,9 @@ public partial class MainWindow : Window
 
     private async void Browser_WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (!_startupRecorded && Browser.Source?.GetLeftPart(UriPartial.Authority) == LocalApiOrigin.GetLeftPart(UriPartial.Authority)
-            && DesktopPerformanceMessage.TryReadDashboardReady(e.Source, e.WebMessageAsJson, out var startupOutcome))
+        if (_apiConnection == null || !_apiIsRunning() || !DesktopApiTransport.IsDesktopOrigin(Browser.Source?.AbsoluteUri))
+            return;
+        if (!_startupRecorded && DesktopPerformanceMessage.TryReadDashboardReady(e.Source, e.WebMessageAsJson, out var startupOutcome))
         {
             _startupRecorded = true;
             // Capture every duration before recording; logging must not inflate another phase.
@@ -173,15 +181,13 @@ public partial class MainWindow : Window
             await RecordPerformanceAsync("startup.dashboard.desktop", dashboardMs, startupOutcome);
             return;
         }
-        if (!_summaryRecorded && Browser.Source?.GetLeftPart(UriPartial.Authority) == LocalApiOrigin.GetLeftPart(UriPartial.Authority)
-            && DesktopPerformanceMessage.TryReadHomeSummaryReady(e.Source, e.WebMessageAsJson, out var summaryOutcome))
+        if (!_summaryRecorded && DesktopPerformanceMessage.TryReadHomeSummaryReady(e.Source, e.WebMessageAsJson, out var summaryOutcome))
         {
             _summaryRecorded = true;
             await RecordPerformanceAsync("startup.summary.desktop", App.StartupInitialMs + App.StartupWatch.Elapsed.TotalMilliseconds, summaryOutcome);
             return;
         }
-        if (!DesktopReportExportRequest.TryParse(e.Source, e.WebMessageAsJson, out var request) ||
-            Browser.Source?.GetLeftPart(UriPartial.Authority) != LocalApiOrigin.GetLeftPart(UriPartial.Authority))
+        if (!DesktopReportExportRequest.TryParse(e.Source, e.WebMessageAsJson, out var request))
             return;
         if (_isSavingPdf) { ReplyToPdfRequest(request!, "busy"); return; }
 
@@ -251,7 +257,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            using var client = new HttpClient { BaseAddress = LocalApiOrigin, Timeout = TimeSpan.FromSeconds(3) };
+            if (_apiConnection == null) return;
+            using var client = _apiConnection.CreateClient(TimeSpan.FromSeconds(3));
             client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _localApiToken);
             using var response = await client.PostAsJsonAsync("/api/performance", new { id = Guid.NewGuid(), operation, durationMs, outcome, mode = operation.StartsWith("startup.", StringComparison.Ordinal) ? "essential_home" : "normal" });
         }
