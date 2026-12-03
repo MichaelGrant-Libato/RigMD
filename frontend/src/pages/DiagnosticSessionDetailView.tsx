@@ -544,7 +544,6 @@ export default function DiagnosticSessionDetailView({
                 </motion.section>
               )}
               </CheckNextSteps>
-              <ProblemFeedback key={`feedback-${sessionId}`} sessionId={sessionId} />
               <FollowUpHistory key={`rechecks-${sessionId}`} observations={session.follow_up_history} status={session.follow_up_history_status} />
               {(session.scenario_id === 'slow-boot' || parseComponentIds(session.component_ids).includes('startup')) &&
                 <BootHistoryPanel key={`boot-${sessionId}`} />}
@@ -876,7 +875,7 @@ export default function DiagnosticSessionDetailView({
                   </motion.section>
                   </ResultDetails>
                 )}
-
+              <ProblemFeedback key={`feedback-${sessionId}`} sessionId={sessionId} />
             </>
           ) : (
             <div className="rounded-2xl border border-[var(--rigmd-border)] bg-[var(--rigmd-card)] px-6 py-16 text-center">
