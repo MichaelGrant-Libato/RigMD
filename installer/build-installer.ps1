@@ -382,8 +382,6 @@ if ($SigningCertificateThumbprint) {
     if ($signature.Status -ne 'Valid') { throw 'Windows did not validate the newly signed installer.' }
 }
 
-$VersionedInstallerOutput = Join-Path $PSScriptRoot "output\RigMD-Setup-v$ReleaseVersion.exe"
-Copy-Item -Path $InstallerOutput -Destination $VersionedInstallerOutput -Force
 
 $InstallerHash = (Get-FileHash -Path $InstallerOutput -Algorithm SHA256).Hash
 $InstallerSizeMb = [Math]::Round((Get-Item $InstallerOutput).Length / 1MB, 2)
@@ -404,7 +402,6 @@ Write-Host "======================================"
 Write-Host ""
 Write-Host "Output:"
 Write-Host "  - $InstallerOutput"
-Write-Host "  - $VersionedInstallerOutput"
 Write-Host "Size:   $InstallerSizeMb MB"
 Write-Host "SHA256: $InstallerHash"
 Write-Host ""
