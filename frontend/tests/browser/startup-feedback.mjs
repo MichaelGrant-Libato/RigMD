@@ -20,12 +20,23 @@ let homes=0,inventories=0,sensors=0,inventoryMode='hold',releaseInventory,releas
 let sessionsHeld=false,alertsMode='hold',warningRequests=0,summaryMode='ready';
 let homeHeld=true,releaseHome,homeMode='ready',recheckMode='fail',recheckCount=0,feedbackSaves=0;const feedbackBySession=new Map(); let recoveryBlocked=false; const loadedAssets=[];
 let workloadFixture=null, networkFixture=null, actionRequests=0;
+let serveTemperatureFixture=false, acceptTemperatureSocket;
+const temperatureSocket=new Promise(resolve=>{acceptTemperatureSocket=resolve;});
+const signalRSeparator='\u001e';
 const browser=await chromium.launch({channel:'msedge',headless:true});
 try {
  const context=await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'});
  await context.addInitScript(token=>{Object.defineProperty(window,'__rigmdLocalApiToken',{value:token});window.__startupMessages=[];window.chrome||={};window.chrome.webview={postMessage:m=>window.__startupMessages.push(m)};},token);
+ await context.routeWebSocket(/\/hubs\/telemetry(?:\?|$)/,socket=>{
+  socket.onMessage(message=>{
+   if (String(message).split(signalRSeparator)[0] !== '{"protocol":"json","version":1}') return;
+   socket.send('{}'+signalRSeparator);
+   acceptTemperatureSocket(socket);
+  });
+ });
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url()),p=url.pathname; if(p.startsWith('/assets/'))loadedAssets.push(p);
+  if(serveTemperatureFixture&&p==='/hubs/telemetry/negotiate')return route.fulfill({json:{negotiateVersion:1,connectionId:'fixture',connectionToken:'fixture',availableTransports:[{transport:'WebSockets',transferFormats:['Text']}]}});
   if(p.startsWith('/hubs/')){sensors++;return route.fulfill({status:503,json:{error:'Synthetic test has no sensor stream'}});}
   if(!p.startsWith('/api/'))return route.continue();
   if(p==='/api/home/overview'){homes++;if(homeHeld)await new Promise(resolve=>releaseHome=resolve);if(homeMode==='fail')return route.fulfill({status:503,json:{error:'Synthetic Home failure'}});return route.fulfill({json:{scope:'essential',capturedAt:new Date().toISOString(),deviceName:'TEST-PC',cpu:{name:'Synthetic CPU',usagePercent:readingsAvailable?cpuValue:null,state:readingsAvailable?'measured':'unavailable',source:'Test fixture',capturedAt:readingsAvailable?new Date().toISOString():null,windowSeconds:readingsAvailable?1:null},memory:{totalGb:readingsAvailable?16:null,usedGb:readingsAvailable?memoryValue*16/100:null,usagePercent:readingsAvailable?memoryValue:null},storageQuerySucceeded:readingsAvailable,volumes:[{drive:'X:\\',totalGb:readingsAvailable?100:null,usedGb:readingsAvailable?spaceValue:null,usagePercent:readingsAvailable?spaceValue:null}],network:{querySucceeded:readingsAvailable,hasActiveAdapter:readingsAvailable?true:null,hasIpv4Address:readingsAvailable?hasIp:null,hasDefaultGateway:readingsAvailable?true:null,hasDnsServers:readingsAvailable?true:null,kind:readingsAvailable?'wired':null,ipAddress:readingsAvailable&&hasIp?'192.0.2.10':null}}});}
@@ -117,23 +128,87 @@ try {
  const still=await logoMotion.evaluate(el=>getComputedStyle(el).transform);await pause(250);
  assert.equal(await logoMotion.evaluate(el=>getComputedStyle(el).transform),still);
  checks.push('React splash stays while essential readings are pending, respects reduced motion, and does not report fake completion.');
- homeHeld=false;releaseHome();
+ serveTemperatureFixture=true;homeHeld=false;releaseHome();
  await splash.waitFor({state:'detached'});
  await page.waitForFunction(()=>window.__startupMessages.some(m=>m.type==='rigmd:dashboard-ready'));
  assert.equal(await page.evaluate(()=>window.__startupMessages.find(m=>m.type==='rigmd:dashboard-ready').outcome),'completed');
  checks.push('Splash exits on actual Home readiness; desktop readiness is reported afterward.');
 
+ const socket=await Promise.race([temperatureSocket,pause(5000).then(()=>assert.fail('The temperature fixture did not connect.'))]);
+ const publishTemperature=(target,reading)=>socket.send(JSON.stringify({type:1,target,arguments:[reading]})+signalRSeparator);
+ const degrees=/^\d+°C$/;
+ const cpuCard=page.getByRole('heading',{name:'CPU activity',exact:true}).locator('../..');
+ const gpuCard=page.getByRole('heading',{name:'GPU',exact:true}).locator('../..');
+ assert.equal(await cpuCard.getByText(degrees).count(),0);
+ const publishGpuUsage=(usagePercent,sampleAgeMs=0)=>{
+  const now=Date.now();
+  const stamp=new Date(now).toISOString();
+  publishTemperature('ReceiveGpuTelemetry',{capturedAtUtc:stamp,gpuAdapters:[{id:'fixture-gpu',name:'Fixture GPU',type:'Dedicated',
+   usagePercent,capturedAtUtc:new Date(now-sampleAgeMs).toISOString(),temperatureCelsius:51,temperatureCapturedAtUtc:stamp,temperatureSource:'Fixture GPU sensor'}]});
+ };
+ publishGpuUsage(28);
+ await gpuCard.getByText('51°C',{exact:true}).waitFor();
+ assert.equal(await cpuCard.getByText(degrees).count(),0);
+ const publishCpuTemperature=(sensorAgeMs=0,sensorIdentifier='fixture-cpu')=>{
+  const now=Date.now();
+  publishTemperature('ReceiveTelemetry',{capturedAtUtc:new Date(now).toISOString(),cpuTempCelsius:59.6,
+   cpuTemperatureSensorIdentifier:sensorIdentifier,cpuTemperatureCapturedAtUtc:new Date(now-sensorAgeMs).toISOString(),cpuTemperatureSource:'Fixture CPU sensor'});
+ };
+ publishCpuTemperature();
+ const homeCpuTemperature=cpuCard.getByText('60°C',{exact:true});
+ await homeCpuTemperature.waitFor();
+ assert.equal(await homeCpuTemperature.getAttribute('title'),'Fixture CPU sensor');
+ assert.equal(await gpuCard.getByText('51°C',{exact:true}).count(),1);
+ await page.getByRole('region',{name:'Essential device readings'}).screenshot({path:path.join(root,'home-temperature-readings.png')});
+ publishCpuTemperature(10000);
+ await homeCpuTemperature.waitFor({state:'hidden'});
+ publishCpuTemperature();
+ await homeCpuTemperature.waitFor();
+ publishCpuTemperature(0,null);
+ await homeCpuTemperature.waitFor({state:'hidden'});
+ assert.equal(await cpuCard.getByText(degrees).count(),0);
+ checks.push('Home shows GPU temperature independently and adds CPU temperature only for a fresh reading from an identified sensor.');
+ publishGpuUsage(0);
+ await gpuCard.getByText('0%',{exact:true}).waitFor();
+ publishGpuUsage(0.42);
+ await gpuCard.getByText('<1% activity',{exact:true}).waitFor();
+ publishGpuUsage(null);
+ await gpuCard.getByText('Usage unavailable',{exact:true}).waitFor();
+ publishGpuUsage(12);
+ await gpuCard.getByText('12% activity',{exact:true}).waitFor();
+ publishGpuUsage(12,6000);
+ await gpuCard.getByText('Usage unavailable',{exact:true}).waitFor();
+ serveTemperatureFixture=false;
+ checks.push('Home shows 0% for a measured zero and distinguishes fractional, missing, and stale GPU usage.');
+
+ const notesToggle=page.locator('summary').filter({ hasText:'Your notes' });
+ const notes=notesToggle.locator('..');
+ const feedback=()=>notes.getByRole('heading',{name:'Is the problem still happening?',exact:true});
+ const note=notes.getByRole('textbox',{name:'Anything you want to add?',exact:false});
  async function openCheck(index=0) {
    await page.getByRole('button',{name:'Alerts',exact:true}).click();
    await page.getByRole('button',{name:'View saved checks',exact:true}).click();
    await page.getByRole('button',{name:'Open saved check',exact:true}).nth(index).click();
-   await page.getByRole('heading',{name:'Is the problem still happening?',exact:true}).waitFor();
+   await notesToggle.waitFor();
    await page.getByRole('button',{name:'Check again',exact:true}).waitFor();
  }
  await openCheck();
- const feedback=()=>page.getByRole('heading',{name:'Is the problem still happening?',exact:true});
- const note=page.getByRole('textbox',{name:'Anything you want to add?',exact:false});
+ await notesToggle.getByText('Add a note',{exact:true}).waitFor();
+ assert.equal(await notes.evaluate(el=>el.open),false);
+ assert.equal(await feedback().count(),0);
+ const notesElement=await notes.elementHandle();
+ for (const preceding of [page.getByRole('heading',{name:'Recheck history',exact:true}),page.getByRole('button',{name:'Original check',exact:true})]) {
+   assert.equal(await preceding.evaluate((element, disclosure)=>Boolean(element.compareDocumentPosition(disclosure)&Node.DOCUMENT_POSITION_FOLLOWING),notesElement),true);
+ }
+ await notesToggle.focus();
+ await page.keyboard.press('Enter');
+ await feedback().waitFor();
  await note.fill('Unsaved fixture note survives result updates.');
+ await notesToggle.click();
+ assert.equal(await notes.evaluate(el=>el.open),false);
+ await notesToggle.click();
+ assert.equal(await note.inputValue(),'Unsaved fixture note survives result updates.');
+ checks.push('Your notes starts collapsed below recheck history and Original check, opens by keyboard, and keeps a draft after collapsing.');
  for(let i=0;i<4;i++) {
    await page.getByRole('button',{name:'Check again',exact:true}).click();
    await page.getByText('Could not recheck the current issue status.',{exact:true}).waitFor();
@@ -155,21 +230,40 @@ try {
  await page.getByRole('button',{name:'Save feedback',exact:true}).click();
  await page.getByText('Your answer is saved. The diagnostic readings have not changed.',{exact:true}).waitFor();
  assert.equal(feedbackSaves,1);
+ await notesToggle.getByText(/Not sure · .+/).waitFor();
  await page.locator('section[aria-labelledby^="feedback-title-"]').screenshot({path:path.join(root,'single-feedback-card.png')});
- checks.push('One Save feedback click sends one request and displays the saved answer in the single form.');
+ checks.push('One Save feedback click sends one request and shows the saved answer and date in the notes summary.');
  await page.getByRole('button',{name:'Back to Alerts',exact:true}).click();
  await page.getByRole('button',{name:'View saved checks',exact:true}).click();
  await page.getByRole('button',{name:'Open saved check',exact:true}).nth(1).click();
+ await notesToggle.getByText('Add a note',{exact:true}).waitFor();
+ assert.equal(await notes.evaluate(el=>el.open),false);
+ await notesToggle.click();
  await feedback().waitFor();await page.getByRole('button',{name:'Save feedback',exact:true}).waitFor();
  assert.equal(await note.inputValue(),'');assert.equal(await feedback().count(),1);
  await page.getByRole('button',{name:'Back to Alerts',exact:true}).click();
  await page.getByRole('button',{name:'View saved checks',exact:true}).click();
  await page.getByRole('button',{name:'Open saved check',exact:true}).first().click();
+ await notesToggle.getByText(/Not sure · .+/).waitFor();
+ assert.equal(await notes.evaluate(el=>el.open),false);
+ await notesToggle.click();
  await page.getByRole('button',{name:'Update feedback',exact:true}).waitFor();
  assert.equal(await note.inputValue(),'Unsaved fixture note survives result updates.');
  assert.equal(await feedback().count(),1);
  checks.push('Switching between saved checks isolates form state and reloads the correct saved feedback without duplicate cards.');
 
+ await notes.getByRole('radio',{name:'Yes, still happening',exact:true}).check();
+ await note.fill('Updated fixture note.');
+ await notes.getByRole('button',{name:'Update feedback',exact:true}).click();
+ await notesToggle.getByText(/Still happening · .+/).waitFor();
+ await notes.locator('summary').filter({hasText:'Previous answers (1)'}).click();
+ await notes.getByRole('list').getByText('Unsaved fixture note survives result updates.',{exact:true}).waitFor();
+ await notesToggle.click();
+ await page.setViewportSize({width:390,height:844});
+ assert.ok(await notes.evaluate(el=>el.scrollWidth<=el.clientWidth));
+ await notes.screenshot({path:path.join(root,'collapsed-notes-mobile.png')});
+ await page.setViewportSize({width:1440,height:1000});
+ checks.push('Updating feedback retains the prior answer and fits the collapsed summary at mobile width.');
 
  recheckMode='clear';
  await page.getByRole('button',{name:'Check again',exact:true}).click();
@@ -197,8 +291,9 @@ try {
  const unknown=findings.getByRole('tab',{name:'Not verified 1',exact:true});await unknown.waitFor();
  assert.equal(await unknown.getAttribute('aria-selected'),'true');
  await findings.getByRole('button',{name:'View Working memory details',exact:true}).waitFor();
- assert.equal(await feedback().count(),1);
- checks.push('An unavailable follow-up selects Not verified and keeps one feedback form without reporting a normal reading.');
+ assert.equal(await notesToggle.count(),1);
+ assert.equal(await notes.evaluate(el=>el.open),false);
+ checks.push('An unavailable follow-up selects Not verified and keeps one collapsed notes row without reporting a normal reading.');
 
  homeHeld=true;releaseHome=null;await page.emulateMedia({reducedMotion:'no-preference'});
  await page.reload();
@@ -229,7 +324,7 @@ try {
    assert.ok((await guidance.innerText()).includes(fixture.text));
    assert.equal(await page.getByRole('button',{name:'Review action options',exact:true}).count(),0);
    assert.equal(await page.getByRole('button',{name:'Review apps using memory',exact:true}).count(),0);
-   assert.equal(await feedback().count(),1);
+   assert.equal(await notesToggle.count(),1);
    await pause(400);await page.screenshot({path:path.join(root,fixture.file)});
    await page.getByRole('button',{name:'Open a separate memory check',exact:true}).click();
    await page.getByRole('button',{name:'Check selected parts',exact:true}).waitFor();
@@ -257,7 +352,7 @@ try {
      await page.getByText(/Refreshing saved website addresses cannot restore a disconnected adapter/).waitFor();
      assert.equal(await page.getByRole('button',{name:'Review action options',exact:true}).count(),0);
    }
-   assert.equal(await feedback().count(),1);
+   assert.equal(await notesToggle.count(),1);
    await pause(500);
    await page.screenshot({path:path.join(root,networkCase.name+'.png')});
    checks.push(networkCase.name+': DNS review availability follows saved connection and lookup evidence.');

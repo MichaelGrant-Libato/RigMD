@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { promoteRelease, verifyRelease, verifyWebsiteDownload } from '../scripts/sync-website-download.mjs';
 import { releaseAssetUrl } from '../src/lib/downloadRelease.js';
 
@@ -7,12 +9,13 @@ const version = '0.2.21';
 const tag = 'v' + version;
 const sourceRevision = 'a164419b98ad862a9b48041c1f801de0ba6e0473';
 const mergedRevision = '0837fd2ab475f3598aa42e9c9dec0d066c9c4fae';
-const sha256 = '03053cd6f899652a87110b9497974c87a4dc9f5fb96052f00b8f1278c644600c';
-const bytes = 135278833;
+const fixtureBytes = 'fixture installer bytes';
+const sha256 = createHash('sha256').update(fixtureBytes).digest('hex');
+const bytes = Buffer.byteLength(fixtureBytes);
 const candidate = { version, asset: 'RigMD-Setup-v0.2.21.exe', sha256, sourceRevision, prerelease: false };
 
 function fixture({ manifest = {}, asset = {}, commit = sourceRevision, prerelease = false,
-                   includeManifest = true, downloadStatus = 200, annotated = false } = {}) {
+                   includeManifest = true, downloadStatus = 200, annotated = false, downloadBody = fixtureBytes } = {}) {
   const tagObject = 'a'.repeat(40);
   return async (url, options) => {
     assert.equal(options.headers?.Authorization, url.startsWith('https://api.github.com/') ? 'Bearer test-token' : undefined);
@@ -36,8 +39,8 @@ function fixture({ manifest = {}, asset = {}, commit = sourceRevision, prereleas
       return new Response('\uFEFF' + JSON.stringify({ version, sha256: sha256.toUpperCase(), bytes, sourceRevision, sourceDirty: false, ...manifest }));
     }
     if (url === releaseAssetUrl(version, candidate.asset)) {
-      assert.equal(options.method, 'HEAD');
-      return new Response(null, { status: downloadStatus });
+      assert.equal(options.method ?? 'GET', 'GET');
+      return new Response(downloadBody, { status: downloadStatus });
     }
     throw new Error('Unexpected fetch ' + url);
   };
@@ -45,6 +48,7 @@ function fixture({ manifest = {}, asset = {}, commit = sourceRevision, prereleas
 
 const verify = (settings, allowPrereleases = false) => verifyRelease(tag, {
   request: fixture(settings), githubToken: 'test-token', allowPrereleases,
+  signatureVerifier: settings?.signatureVerifier ?? (async file => assert.equal(await readFile(file, 'utf8'), fixtureBytes)),
 });
 
 test('verification uses the published asset digest and resolves an annotated tag to the build commit', async () => {
@@ -63,6 +67,14 @@ test('dirty builds, wrong digests, changed byte counts and broken links are reje
   await assert.rejects(verify({ asset: { digest: 'sha256:' + 'f'.repeat(64) } }), /checksum or byte count/);
   await assert.rejects(verify({ asset: { size: bytes + 1 } }), /checksum or byte count/);
   await assert.rejects(verify({ downloadStatus: 404 }), /download returned HTTP 404/);
+});
+
+test('promotion verifies the downloaded bytes and rejects an untrusted signer even if the manifest claims it is valid', async () => {
+  await assert.rejects(verify({ downloadBody: 'different but same size' }), /downloaded installer checksum or byte count/);
+  await assert.rejects(verify({ downloadBody: fixtureBytes + 'extra' }), /exceeds the expected byte count/);
+  await assert.rejects(verify({ manifest: { signatureStatus: 'Valid' }, signatureVerifier: async () => {
+    throw new Error('unexpected signer');
+  } }), /unexpected signer/);
 });
 
 test('promotion writes one verified record and ignores a replay or an older release', async () => {

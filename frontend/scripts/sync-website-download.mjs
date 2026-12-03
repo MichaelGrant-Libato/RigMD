@@ -1,5 +1,14 @@
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import release from '../release.json' with { type: 'json' };
 import {
   installerNames, isVerifiedRelease, parseReleaseVersion, releaseAssetUrl, websiteDownloadBranch, websiteDownloadFile,
@@ -9,6 +18,8 @@ const githubApi = `https://api.github.com/repos/${release.repository}`;
 const sha1 = /^[a-f\d]{40}$/i;
 const sha256 = /^[a-f\d]{64}$/i;
 const apiHeaders = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+const maximumInstallerBytes = 512 * 1024 * 1024;
+const run = promisify(execFile);
 
 async function getJson(request, url, headers, service) {
   const response = await request(url, {
@@ -38,7 +49,49 @@ async function resolveTagCommit(github, tag) {
   throw new Error(`Could not resolve ${tag} to a commit.`);
 }
 
-export async function verifyRelease(tag, { request = fetch, githubToken, allowPrereleases = false } = {}) {
+async function verifyInstallerSignature(installerPath) {
+  const fingerprint = process.env.RIGMD_SIGNER_CERT_SHA256;
+  if (process.platform !== 'win32' || typeof fingerprint !== 'string' || !sha256.test(fingerprint)) {
+    throw new Error('Installer verification requires Windows and a configured publisher SHA-256 certificate fingerprint.');
+  }
+  const script = fileURLToPath(new URL('../../installer/verify-installer-signature.ps1', import.meta.url));
+  try {
+    await run('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script,
+      '-InstallerPath', installerPath, '-ExpectedSignerSha256', fingerprint], { windowsHide: true, timeout: 30_000 });
+  } catch {
+    throw new Error('The downloaded installer failed Authenticode verification for the expected publisher.');
+  }
+}
+
+async function verifyInstallerDownload(request, installer, digest, signatureVerifier) {
+  if (installer.size > maximumInstallerBytes) throw new Error('The installer exceeds the verification size limit.');
+  const directory = await mkdtemp(join(tmpdir(), 'rigmd-release-'));
+  const file = join(directory, 'installer.exe');
+  try {
+    const response = await request(installer.browser_download_url, { signal: AbortSignal.timeout(90_000) });
+    if (!response.ok || !response.body) throw new Error(`The installer download returned HTTP ${response.status}.`);
+    const hash = createHash('sha256');
+    let bytes = 0;
+    const meter = new Transform({ transform(chunk, _encoding, callback) {
+      bytes += chunk.length;
+      if (bytes > installer.size) return callback(new Error('The installer download exceeds the expected byte count.'));
+      hash.update(chunk);
+      callback(null, chunk);
+    } });
+    await pipeline(Readable.fromWeb(response.body), meter, createWriteStream(file, { flags: 'wx' }));
+    if (bytes !== installer.size || hash.digest('hex') !== digest) {
+      throw new Error('The downloaded installer checksum or byte count differs from the build manifest.');
+    }
+    await signatureVerifier(file);
+  } finally {
+    await rm(file, { force: true });
+    await rmdir(directory);
+  }
+}
+
+export async function verifyRelease(tag, {
+  request = fetch, githubToken, allowPrereleases = false, signatureVerifier = verifyInstallerSignature,
+} = {}) {
   if (typeof tag !== 'string' || !tag.startsWith('v') || !parseReleaseVersion(tag.slice(1))) {
     throw new Error('Provide a RigMD release tag such as v0.2.22.');
   }
@@ -75,10 +128,7 @@ export async function verifyRelease(tag, { request = fetch, githubToken, allowPr
       installer.size !== manifest.bytes) {
     throw new Error('The uploaded installer checksum or byte count differs from the build manifest.');
   }
-  const download = await request(installer.browser_download_url, {
-    method: 'HEAD', signal: AbortSignal.timeout(20_000),
-  });
-  if (!download.ok) throw new Error(`The installer download returned HTTP ${download.status}.`);
+  await verifyInstallerDownload(request, installer, manifest.sha256.toLowerCase(), signatureVerifier);
 
   return { version, asset: installer.name, sha256: manifest.sha256.toLowerCase(), sourceRevision, prerelease: published.prerelease };
 }

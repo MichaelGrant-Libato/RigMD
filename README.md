@@ -151,7 +151,7 @@ RigMD/
 │   ├── RigMD.Desktop/
 │   │   ├── App.xaml.cs
 │   │   ├── MainWindow.xaml.cs
-│   │   └── wwwroot/
+│   │   └── RigMD.Desktop.csproj
 │   │
 │   └── RigMD.Tests/
 │       ├── Application/
@@ -190,17 +190,13 @@ RigMD/
 │   ├── DECISIONS.md
 │   ├── MIGRATION_HISTORY.md
 │   ├── REMEDIATION_POLICY.md
-│   ├── Migration_Archive/
-│   │   ├── ARCHITECTURE_MIGRATION.md
-│   │   ├── BASELINE.md
-│   │   ├── C_SHARP_MIGRATION_PLAN.md
-│   │   ├── LEGACY_CAPABILITY_INVENTORY.md
-│   │   └── MIGRATION_MATRIX.md
-│   └── database/
-│       └── SQL reference files
+│   └── Migration_Archive/
+│       ├── ARCHITECTURE_MIGRATION.md
+│       ├── BASELINE.md
+│       ├── C_SHARP_MIGRATION_PLAN.md
+│       ├── LEGACY_CAPABILITY_INVENTORY.md
+│       └── MIGRATION_MATRIX.md
 │
-├── AGENTS.md
-├── IMPLEMENT_ME.md
 ├── README.md
 └── .gitignore
 ```
@@ -223,7 +219,7 @@ RigMD previews supported actions and executes them after explicit approval. Foll
 | Run SFC Scan | Checks/repairs protected Windows files with administrator access; completion alone is not proof of repair | Tier 2 |
 | Close Reviewed Apps | Sends normal close requests only; apps may stay running; protected processes are blocked | Tier 2 |
 
-Write actions require an evidence-supported purpose, an impact preview, explicit approval and a single-use server-issued approval. A completed action, an app exiting and an original warning clearing are separate outcomes. Selected-app outcomes are saved in action history; each follow-up scan is retained separately without replacing the original readings or claiming a permanent repair. Older builds' latest surviving follow-up is preserved, while previously overwritten observations cannot be reconstructed. Missing sensors stay unavailable. See [the consistency audit](Docs/SYSTEM_CONSISTENCY_AUDIT.md) and [0.2.14 candidate notes](Docs/RELEASE_CANDIDATE_0.2.14.md) for scope and remaining acceptance checks.
+Write actions require an evidence-supported purpose, an impact preview, explicit approval and a single-use server-issued approval. A completed action, an app exiting and an original warning clearing are separate outcomes. Selected-app outcomes are saved in action history; each follow-up scan is retained separately without replacing the original readings or claiming a permanent repair. Older builds' latest surviving follow-up is preserved, while previously overwritten observations cannot be reconstructed. Missing sensors stay unavailable. See [the consistency audit](Docs/SYSTEM_CONSISTENCY_AUDIT.md) for scope and remaining acceptance checks. See [GitHub Releases](https://github.com/MichaelGrant-Libato/RigMD/releases) for version history.
 
 ### Assisted (Non-Autonomous) Remediation Actions
 
@@ -293,6 +289,8 @@ cd backend-dotnet
 dotnet build
 dotnet run --project RigMD.Desktop
 ```
+
+The desktop verifies the child API through a Windows named pipe and uses pinned HTTPS on `127.0.0.1:5274`. Port `5273` serves the browser account connection callback in desktop mode.
 
 #### Option 2: API & Browser Interface
 Run the backend API directly in one terminal:
@@ -372,7 +370,7 @@ Current automated test coverage includes:
 * **Local SQLite is the Source of Truth:** RigMD automatically creates and upgrades its local SQLite database on launch at `%LocalAppData%\RigMD\rigmd.db` with WAL (Write-Ahead Logging) enabled.
 * **Local history:** RigMD keeps saved checks in SQLite on this Windows account. Cloud account connection provides access to optional Gemini assistance.
 
-### 2. Port 5273 Already in Use
+### 2. Local Port 5273 or 5274 Already in Use
 * If an orphaned `RigMD.Api.exe` process is still running from a previous debugger session, kill it in PowerShell:
   ```powershell
   Stop-Process -Name "RigMD.Api" -Force

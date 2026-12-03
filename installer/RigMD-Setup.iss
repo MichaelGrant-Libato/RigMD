@@ -1,5 +1,5 @@
 #define MyAppName "RigMD"
-#define MyAppVersion "0.2.23"
+#define MyAppVersion "0.2.24"
 #define MyAppPublisher "RigMD"
 #define MyAppExeName "RigMD.Desktop.exe"
 
@@ -34,6 +34,8 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=RigMD
 UninstallDisplayIcon={app}\Desktop\RigMD.Desktop.exe
+; Discard prior uninstall logs that contain the recursive application-directory deletion.
+UninstallLogMode=overwrite
 SetupLogging=yes
 CloseApplications=yes
 RestartApplications=no
@@ -41,6 +43,9 @@ RestartApplications=no
 [InstallDelete]
 Type: files; Name: "{app}\Api\*.sys"
 Type: files; Name: "{app}\Desktop\*.sys"
+Type: files; Name: "{app}\Desktop\uninstall.bat"; Check: IsLegacyUninstallBatch('{app}\Desktop\uninstall.bat')
+Type: files; Name: "{app}\uninstall.bat"; Check: IsLegacyUninstallBatch('{app}\uninstall.bat')
+Type: files; Name: "{app}\uninstall-rigmd.ps1"; Check: IsLegacyUninstallScript
 
 [Files]
 Source: "{#DesktopPublishDirectory}\*"; \
@@ -52,20 +57,6 @@ Source: "{#ApiPublishDirectory}\*"; \
     DestDir: "{app}\Api"; \
     Excludes: "*.pdb,*.sys,appsettings.Development.json,appsettings.Development.example.json,appsettings.Local.json,appsettings.*.local.json,secrets.json,.env*,*.db,*.db-shm,*.db-wal,cloud-account.bin,*.user"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
-
-Source: "Uninstall-RigMD.bat"; \
-    DestDir: "{app}\Desktop"; \
-    DestName: "uninstall.bat"; \
-    Flags: ignoreversion
-
-Source: "Uninstall-RigMD.bat"; \
-    DestDir: "{app}"; \
-    DestName: "uninstall.bat"; \
-    Flags: ignoreversion
-
-Source: "uninstall-rigmd.ps1"; \
-    DestDir: "{app}"; \
-    Flags: ignoreversion
 
 Source: "CPU-SENSORS.md"; DestDir: "{app}\Support"; Flags: ignoreversion
 Source: "licenses\*.txt"; DestDir: "{app}\Support\Licenses"; Flags: ignoreversion
@@ -99,11 +90,36 @@ Name: "{autodesktop}\RigMD"; \
     WorkingDir: "{app}\Desktop"; \
     Tasks: desktopicon
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}"
-
 [Run]
 Filename: "{app}\Desktop\RigMD.Desktop.exe"; \
     Description: "Launch RigMD"; \
     WorkingDir: "{app}\Desktop"; \
     Flags: nowait postinstall skipifsilent runascurrentuser
+
+[Code]
+function IsLegacyUninstaller(FileName, WindowsHash, GitHash: String): Boolean;
+var
+  ActualHash: String;
+begin
+  FileName := ExpandConstant(FileName);
+  Result := False;
+  if FileExists(FileName) then
+  begin
+    ActualHash := GetSHA256OfFile(FileName);
+    Result := (CompareText(ActualHash, WindowsHash) = 0) or (CompareText(ActualHash, GitHash) = 0);
+  end;
+end;
+
+function IsLegacyUninstallBatch(FileName: String): Boolean;
+begin
+  Result := IsLegacyUninstaller(FileName,
+    '0059A72453CD5B73D3F81E8BD563BC0DFAB300C1E1D91DFF9AD5FFEA63785FCC',
+    '2A620B2E782657DB87BE71E2076BC902258516C36F1811C62476EAA139B5E46E');
+end;
+
+function IsLegacyUninstallScript: Boolean;
+begin
+  Result := IsLegacyUninstaller('{app}\uninstall-rigmd.ps1',
+    'AB7ED672B7BE57EF9EB29B96EC4D6FA37B6962BCAC1CECC0F9F41173B9C363ED',
+    '1485086CB54A0479CA09ABD3524722F4D3C5364B16FE0112F4789F2E08C08467');
+end;

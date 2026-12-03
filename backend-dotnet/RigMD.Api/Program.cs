@@ -3,6 +3,7 @@ using RigMD.Application.Contracts.Persistence;
 using RigMD.Application.Services;
 using RigMD.Infrastructure.Persistence;
 using RigMD.Api.Services;
+using System.Net;
 
 if (args is [StorageCleanupWorker.Switch])
 {
@@ -21,7 +22,24 @@ if (string.Equals(Path.GetFileName(Environment.ProcessPath), "RigMD.Uninstall.ex
     return;
 }
 
+var localApiSession = LocalApiSession.TakeFromEnvironment();
+var desktopPipe = Environment.GetEnvironmentVariable(DesktopApiTransport.PipeEnvironmentVariable);
+Environment.SetEnvironmentVariable(DesktopApiTransport.PipeEnvironmentVariable, null);
+var desktopManaged = desktopPipe != null;
+if (desktopManaged && (!localApiSession.IsConfigured || !Guid.TryParseExact(desktopPipe, "N", out _)))
+    throw new InvalidOperationException("The desktop startup credentials are invalid.");
+
+using var desktopCertificate = desktopManaged ? DesktopApiTransport.CreateCertificate() : null;
 var builder = WebApplication.CreateBuilder(args);
+if (desktopCertificate != null)
+{
+    builder.WebHost.UseSockets(options => options.CreateBoundListenSocket = DesktopApiTransport.BindListener);
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        options.Listen(IPAddress.Loopback, DesktopApiTransport.ApiPort, endpoint => endpoint.UseHttps(desktopCertificate));
+        options.Listen(IPAddress.Loopback, DesktopApiTransport.CallbackPort);
+    });
+}
 // SignalR browser transports use a query credential; do not log full request URLs.
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 
@@ -36,8 +54,7 @@ builder.Services.AddHttpClient();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<TelemetrySubscriptions>();
 builder.Services.AddSingleton<IHomeOverviewReader, WindowsHomeOverviewReader>();
-builder.Services.AddSingleton(new RigMD.Api.Services.LocalApiSession(
-    Environment.GetEnvironmentVariable(RigMD.Api.Services.LocalApiSession.EnvironmentVariable)));
+builder.Services.AddSingleton(localApiSession);
 builder.Services.AddSingleton<RigMD.Api.Services.LocalRemediationExecutionGate>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IPerformanceRecordRepository, PerformanceRecordRepository>();
@@ -252,13 +269,25 @@ using (var scope = app.Services.CreateScope())
 app.Services.GetRequiredService<LocalRemediationExecutionGate>().SetRecoveryBlock(StorageRecoveryStartupService.PendingMessage);
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment() && !desktopManaged)
 {
     app.MapOpenApi();
 }
 
+if (desktopManaged)
+{
+    app.Use(async (context, next) =>
+    {
+        if (!DesktopApiTransport.AllowsRequest(context.Request.IsHttps, context.Request.Path))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        await next();
+    });
+}
 app.UseCors("AllowReact");
-app.UseHttpsRedirection();
+if (!desktopManaged) app.UseHttpsRedirection();
 
 // Browser security headers. Local API/hub authentication is enforced below.
 app.Use(async (context, next) =>
@@ -304,6 +333,15 @@ app.MapFallbackToFile("index.html", new StaticFileOptions
     }
 });
 
-app.Run();
+if (desktopCertificate == null) await app.RunAsync();
+else
+{
+    await using (app)
+    {
+        await app.StartAsync();
+        await DesktopApiTransport.PublishCertificateAsync(desktopPipe!, desktopCertificate, app.Lifetime.ApplicationStopping);
+        await app.WaitForShutdownAsync();
+    }
+}
 
 public partial class Program { }

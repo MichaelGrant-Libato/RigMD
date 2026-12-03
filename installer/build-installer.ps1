@@ -1,4 +1,8 @@
-param([string]$CpuSensorSourceDirectory = (Join-Path $PSScriptRoot "output\dependencies"))
+param(
+    [string]$CpuSensorSourceDirectory = (Join-Path $PSScriptRoot "output\dependencies"),
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$SigningCertificateThumbprint,
+    [string]$TimestampServer
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -370,8 +374,14 @@ if (-not $InstallerOutput -or -not (Test-Path $InstallerOutput))
     throw "RigMD setup executable was not created in output directory."
 }
 
-$VersionedInstallerOutput = Join-Path $PSScriptRoot "output\RigMD-Setup-v$ReleaseVersion.exe"
-Copy-Item -Path $InstallerOutput -Destination $VersionedInstallerOutput -Force
+if ($SigningCertificateThumbprint) {
+    $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningCertificateThumbprint"
+    $signingOptions = @{ LiteralPath = $InstallerOutput; Certificate = $certificate; HashAlgorithm = 'SHA256' }
+    if ($TimestampServer) { $signingOptions.TimestampServer = $TimestampServer }
+    $signature = Set-AuthenticodeSignature @signingOptions
+    if ($signature.Status -ne 'Valid') { throw 'Windows did not validate the newly signed installer.' }
+}
+
 
 $InstallerHash = (Get-FileHash -Path $InstallerOutput -Algorithm SHA256).Hash
 $InstallerSizeMb = [Math]::Round((Get-Item $InstallerOutput).Length / 1MB, 2)
@@ -392,7 +402,6 @@ Write-Host "======================================"
 Write-Host ""
 Write-Host "Output:"
 Write-Host "  - $InstallerOutput"
-Write-Host "  - $VersionedInstallerOutput"
 Write-Host "Size:   $InstallerSizeMb MB"
 Write-Host "SHA256: $InstallerHash"
 Write-Host ""

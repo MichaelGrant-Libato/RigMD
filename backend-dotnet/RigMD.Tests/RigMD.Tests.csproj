@@ -19,6 +19,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Compile Include="..\RigMD.Desktop\DesktopApiReadiness.cs" Link="Desktop\DesktopApiReadiness.cs" />
+    <Compile Include="..\RigMD.Desktop\DesktopApiConnection.cs" Link="Desktop\DesktopApiConnection.cs" />
     <Compile Include="..\RigMD.Desktop\DesktopApiLocation.cs" Link="Desktop\DesktopApiLocation.cs" />
     <Compile Include="..\RigMD.Desktop\DesktopPerformanceMessage.cs" Link="Desktop\DesktopPerformanceMessage.cs" />
     <Compile Include="..\RigMD.Desktop\DesktopZoomPolicy.cs" Link="Desktop\DesktopZoomPolicy.cs" />

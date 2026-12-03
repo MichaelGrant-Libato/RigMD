@@ -1,11 +1,10 @@
 import { afterScreenPaint, beginMeasurement } from '../lib/performanceRecording';
-import { getCheckOverview } from '../lib/checkPresentation';
 import { getSessionCheckLabel } from '../lib/pastChecksFormatting';
-import { buildReportDocument, buildReportFileName, reportDocumentText, formatDate, friendlyAction, getSessionDate } from '../lib/reportFormatting';
+import { buildReportDocument, buildReportFileName, reportDocumentText, formatDate, getSessionDate } from '../lib/reportFormatting';
 import { getDesktopPdfBridge, saveDesktopReportPdf } from '../lib/desktopReportPdf';
 import { copyReport } from '../lib/reportExports';
 import ReportDocument from '../components/ReportDocument';
-import { loadReportData } from '../lib/reportData';
+import { loadReportData, loadReportHistorySummary } from '../lib/reportData';
 import { loadReportActionHistory, type ReportActionHistory } from '../lib/reportActionHistory';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
@@ -63,8 +62,9 @@ export default function ShareReportView({
   useEffect(() => { liveSnapshot.current = { stats, hardwareUpdatedAt }; }, [stats, hardwareUpdatedAt]);
   const request = useRef<AbortController | null>(null);
   const [snapshot, setSnapshot] = useState<{
-    stats: HardwareStats | null; dashboard: DashboardSummary; hardwareUpdatedAt: Date | null; generatedAt: Date;
+    stats: HardwareStats | null; hardwareUpdatedAt: Date | null; generatedAt: Date;
   } | null>(null);
+  const [historySummary, setHistorySummary] = useState<{ sessions: SessionSummary[]; value: DashboardSummary | null } | null>(null);
   const captureSnapshot = useCallback(() => {
     performanceRun.current?.finish('canceled');
     performanceRun.current = beginMeasurement('report.ui');
@@ -90,11 +90,11 @@ export default function ShareReportView({
           ? prev
           : (fresh.sessions[0]?.session_id ?? '')
       );
-      setSnapshot({ ...liveSnapshot.current, dashboard: fresh.dashboard, generatedAt: new Date() });
+      setSnapshot({ ...liveSnapshot.current, generatedAt: new Date() });
     } catch {
       if (!controller.signal.aborted) {
         performanceRun.current?.finish('failed'); performanceRun.current = null;
-        setLoadError('The report could not be refreshed. Saved checks or summary totals are unavailable. Try Refresh again.');
+        setLoadError('Saved checks could not be loaded. Try Refresh again.');
       }
     } finally {
       if (!controller.signal.aborted) setIsLoading(false);
@@ -117,30 +117,38 @@ export default function ShareReportView({
     void loadReportActionHistory(apiFetch, activeSession, signal).then(value => {
       if (!controller.signal.aborted) setActionHistory({ session: activeSession, value });
     }).catch(() => {
-      if (!controller.signal.aborted) setActionHistory({ session: activeSession, value: { runs: [], unavailable: true } });
+      if (!controller.signal.aborted) setActionHistory({ session: activeSession, value: { runs: [] } });
     });
     return () => controller.abort();
   }, [activeSession, isLoading, loadError]);
   const actionHistoryLoading = !!activeSession && actionHistory?.session !== activeSession;
-  const canExport = snapshot !== null && !isLoading && !loadError && !actionHistoryLoading;
+  const hasCurrentHistorySummary = historySummary?.sessions === sessions;
+  useEffect(() => {
+    if (!includeHistory || isLoading || loadError || hasCurrentHistorySummary) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    void loadReportHistorySummary(apiFetch, sessions.length, signal).catch(() => null).then(value => {
+      if (!controller.signal.aborted) setHistorySummary({ sessions, value });
+    });
+    return () => controller.abort();
+  }, [includeHistory, isLoading, loadError, hasCurrentHistorySummary, sessions]);
+  const historyLoading = includeHistory && !isLoading && !loadError && !hasCurrentHistorySummary;
+  const canExport = snapshot !== null && !isLoading && !loadError && !actionHistoryLoading && !historyLoading;
   const statusMessage = loadError ? { type: 'error', text: loadError } : message;
 
-  const isLatestSelected =
-    !selectedSessionId ||
-    !sessions.length ||
-    selectedSessionId === sessions[0]?.session_id;
+  const dashboard = hasCurrentHistorySummary ? historySummary.value : null;
 
   const report = useMemo(
     () =>
       snapshot ? buildReportDocument({
         ...snapshot,
+        dashboard,
         sessions,
         selectedSession: activeSession,
         actionHistory: actionHistory?.session === activeSession ? actionHistory.value : undefined,
-        historyUnavailable: false,
         includeHistory,
       }) : null,
-    [activeSession, snapshot, sessions, includeHistory, actionHistory]
+    [activeSession, snapshot, sessions, includeHistory, actionHistory, dashboard]
   );
   const reportText = useMemo(() => report ? reportDocumentText(report) : '', [report]);
 
@@ -254,10 +262,9 @@ export default function ShareReportView({
             >
               <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
                 <div>
-                  <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">Report Preview</p>
                   <h3 className="text-2xl font-bold text-white">Your device report</h3>
                   <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300">
-                    Includes your computer name, device information, and the selected diagnostic check. Review it before sharing.
+                    Review the preview before sharing. It may include your computer name and saved diagnostic readings.
                   </p>
                 </div>
 
@@ -279,36 +286,18 @@ export default function ShareReportView({
                       {sessions.map((s, idx) => {
                         const codePrefix = s.session_code ? `${s.session_code} • ` : '';
                         const dateLabel = formatDate(getSessionDate(s));
+                        const datePrefix = dateLabel === 'Not available' ? '' : `${dateLabel} — `;
                         const findingLabel = getSessionCheckLabel(s);
                         const latestTag = idx === 0 ? ' (Latest)' : '';
                         return (
                           <option key={s.session_id} value={s.session_id}>
-                            {`${codePrefix}${dateLabel} — ${findingLabel}${latestTag}`}
+                            {`${codePrefix}${datePrefix}${findingLabel}${latestTag}`}
                           </option>
                         );
                       })}
                     </select>
                   </div>
                 )}
-              </div>
-
-              <div className="mt-5 grid gap-4 md:grid-cols-3">
-                <div className="rounded-xl border border-[var(--rigmd-border-soft)] bg-[var(--rigmd-card)] p-4">
-                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">
-                    {isLatestSelected ? 'Latest result' : 'Selected result'}
-                  </p>
-                  <p className="mt-2 break-words font-bold text-white">{canExport ? getCheckOverview(activeSession ?? {}).title : 'Not available'}</p>
-                </div>
-
-                <div className="rounded-xl border border-[var(--rigmd-border-soft)] bg-[var(--rigmd-card)] p-4">
-                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">What to do</p>
-                  <p className="mt-2 font-bold text-white">{canExport ? friendlyAction(activeSession?.action_category) : 'Not available'}</p>
-                </div>
-
-                <div className="rounded-xl border border-[var(--rigmd-border-soft)] bg-[var(--rigmd-card)] p-4">
-                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Saved checks</p>
-                  <p className="mt-2 font-bold text-white">{canExport ? snapshot!.dashboard.totals.total_sessions : 'Not available'}</p>
-                </div>
               </div>
             </motion.section>
 
@@ -336,16 +325,14 @@ export default function ShareReportView({
 
               <div className="border-b border-[var(--rigmd-border)] px-5 py-4">
                 <label className="flex cursor-pointer items-start gap-3 text-sm text-slate-200">
-                  <input type="checkbox" checked={includeHistory} disabled={!canExport || isSavingPdf} className="mt-1"
+                  <input type="checkbox" checked={includeHistory} disabled={!snapshot || isLoading || !!loadError || isSavingPdf} className="mt-1"
                     onChange={event => { setIncludeHistory(event.target.checked); captureSnapshot(); }} />
-                  <span>Include saved history summary and up to 8 recent checks
-                    <span className="mt-1 block text-xs text-slate-400">Off by default to keep the report focused on your selected check. Applies to every share option.</span>
-                  </span>
+                  <span>Include up to 8 recent checks and available history totals</span>
                 </label>
               </div>
               <div tabIndex={0} role="region" aria-label="Report preview" className="max-h-[700px] overflow-auto">
-                {isLoading || actionHistoryLoading ? <ReportPreviewSkeleton />
-                  : loadError ? <p className="p-5 text-slate-200">Report unavailable. Refresh to try again.</p>
+                {loadError ? <p className="p-5 text-slate-200">Report unavailable. Refresh to try again.</p>
+                  : isLoading || actionHistoryLoading || historyLoading ? <ReportPreviewSkeleton />
                     : report && <ReportDocument report={report} />}
               </div>
             </motion.section>

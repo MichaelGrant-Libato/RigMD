@@ -1,6 +1,6 @@
 # ============================================================
 # RigMD .gitignore
-# React + C#/.NET + Legacy Python + PostgreSQL/Supabase
+# React + C#/.NET
 # ============================================================
 
 
@@ -12,15 +12,11 @@
 .env
 .env.*
 
-backend/.env
-backend/.env.*
-
 frontend/.env
 frontend/.env.*
 
 # Keep safe sample environment files
 !.env.example
-!backend/.env.example
 !frontend/.env.example
 
 secrets.py
@@ -65,8 +61,7 @@ test_results/
 
 
 # ============================================================
-# LEGACY BACKEND — Python / FastAPI
-# Retained temporarily for migration/reference purposes
+# LOCAL PYTHON TOOLING
 # ============================================================
 
 __pycache__/
@@ -78,10 +73,6 @@ __pycache__/
 venv/
 env/
 .venv/
-
-backend/venv/
-backend/env/
-backend/.venv/
 
 *.egg
 *.egg-info/
@@ -95,9 +86,6 @@ htmlcov/
 # ============================================================
 # DATABASE / MIGRATIONS
 # ============================================================
-
-database/migrations/versions/*.pyc
-backend/database/migrations/versions/*.pyc
 
 *.db
 *.db-shm
@@ -130,7 +118,6 @@ desktop.ini
 
 *.log
 logs/
-backend/logs/
 frontend/logs/
 
 
@@ -142,6 +129,7 @@ frontend/logs/
 *.tmp
 *.temp
 *.old
+/tmp/
 
 
 # ============================================================
@@ -159,4 +147,5 @@ README_V2.md
 **/publish/
 installer/output/
 installer/*.exe
+/installer/dependencies/
 
