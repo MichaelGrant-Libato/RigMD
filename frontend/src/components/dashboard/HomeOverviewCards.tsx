@@ -50,7 +50,7 @@ export default function HomeOverviewCards({ overview, error, deviceFeed }: {
             <div className="flex flex-wrap items-baseline justify-between gap-x-2">
               <p className="text-lg font-bold tabular-nums text-white"
                 title={usage !== null && adapter.capturedAtUtc ? 'Busiest engine · Read at ' + new Date(adapter.capturedAtUtc).toLocaleTimeString() : undefined}>
-                {usage === null ? 'Usage unavailable' : usage === 0 ? 'Idle' : usage < 1 ? '<1% activity' : Math.round(usage) + '% activity'}
+                {usage === null ? 'Usage unavailable' : usage === 0 ? '0%' : usage < 1 ? '<1% activity' : Math.round(usage) + '% activity'}
               </p>
               {temperature && <span className="text-xs tabular-nums text-slate-300" title={temperature.source}>
                 {formatTemperature(temperature.celsius)}

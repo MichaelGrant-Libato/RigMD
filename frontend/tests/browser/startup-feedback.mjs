@@ -140,9 +140,13 @@ try {
  const cpuCard=page.getByRole('heading',{name:'CPU activity',exact:true}).locator('../..');
  const gpuCard=page.getByRole('heading',{name:'GPU',exact:true}).locator('../..');
  assert.equal(await cpuCard.getByText(degrees).count(),0);
- const gpuStamp=new Date().toISOString();
- publishTemperature('ReceiveGpuTelemetry',{capturedAtUtc:gpuStamp,gpuAdapters:[{id:'fixture-gpu',name:'Fixture GPU',type:'Dedicated',
-  usagePercent:28,capturedAtUtc:gpuStamp,temperatureCelsius:51,temperatureCapturedAtUtc:gpuStamp,temperatureSource:'Fixture GPU sensor'}]});
+ const publishGpuUsage=(usagePercent,sampleAgeMs=0)=>{
+  const now=Date.now();
+  const stamp=new Date(now).toISOString();
+  publishTemperature('ReceiveGpuTelemetry',{capturedAtUtc:stamp,gpuAdapters:[{id:'fixture-gpu',name:'Fixture GPU',type:'Dedicated',
+   usagePercent,capturedAtUtc:new Date(now-sampleAgeMs).toISOString(),temperatureCelsius:51,temperatureCapturedAtUtc:stamp,temperatureSource:'Fixture GPU sensor'}]});
+ };
+ publishGpuUsage(28);
  await gpuCard.getByText('51°C',{exact:true}).waitFor();
  assert.equal(await cpuCard.getByText(degrees).count(),0);
  const publishCpuTemperature=(sensorAgeMs=0,sensorIdentifier='fixture-cpu')=>{
@@ -163,8 +167,19 @@ try {
  publishCpuTemperature(0,null);
  await homeCpuTemperature.waitFor({state:'hidden'});
  assert.equal(await cpuCard.getByText(degrees).count(),0);
- serveTemperatureFixture=false;
  checks.push('Home shows GPU temperature independently and adds CPU temperature only for a fresh reading from an identified sensor.');
+ publishGpuUsage(0);
+ await gpuCard.getByText('0%',{exact:true}).waitFor();
+ publishGpuUsage(0.42);
+ await gpuCard.getByText('<1% activity',{exact:true}).waitFor();
+ publishGpuUsage(null);
+ await gpuCard.getByText('Usage unavailable',{exact:true}).waitFor();
+ publishGpuUsage(12);
+ await gpuCard.getByText('12% activity',{exact:true}).waitFor();
+ publishGpuUsage(12,6000);
+ await gpuCard.getByText('Usage unavailable',{exact:true}).waitFor();
+ serveTemperatureFixture=false;
+ checks.push('Home shows 0% for a measured zero and distinguishes fractional, missing, and stale GPU usage.');
 
  const notesToggle=page.locator('summary').filter({ hasText:'Your notes' });
  const notes=notesToggle.locator('..');
