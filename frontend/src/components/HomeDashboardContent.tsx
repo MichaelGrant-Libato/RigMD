@@ -1,8 +1,6 @@
 import { motion } from 'motion/react';
 import { AlertTriangle, History, Stethoscope } from 'lucide-react';
 import type { DashboardSummary, HardwareStats, PageKey } from '../types/rigmd';
-// HealthScoreRing is disabled for now — too risky to claim computer health with lacking parameters
-// import HealthScoreRing from './dashboard/HealthScoreRing';
 import StatusPill from './dashboard/StatusPill';
 import HomeOverviewCards from './dashboard/HomeOverviewCards';
 import { overviewPills, type HomeOverview } from '../lib/homeOverview';

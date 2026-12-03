@@ -151,7 +151,7 @@ RigMD/
 │   ├── RigMD.Desktop/
 │   │   ├── App.xaml.cs
 │   │   ├── MainWindow.xaml.cs
-│   │   └── wwwroot/
+│   │   └── RigMD.Desktop.csproj
 │   │
 │   └── RigMD.Tests/
 │       ├── Application/
@@ -190,17 +190,13 @@ RigMD/
 │   ├── DECISIONS.md
 │   ├── MIGRATION_HISTORY.md
 │   ├── REMEDIATION_POLICY.md
-│   ├── Migration_Archive/
-│   │   ├── ARCHITECTURE_MIGRATION.md
-│   │   ├── BASELINE.md
-│   │   ├── C_SHARP_MIGRATION_PLAN.md
-│   │   ├── LEGACY_CAPABILITY_INVENTORY.md
-│   │   └── MIGRATION_MATRIX.md
-│   └── database/
-│       └── SQL reference files
+│   └── Migration_Archive/
+│       ├── ARCHITECTURE_MIGRATION.md
+│       ├── BASELINE.md
+│       ├── C_SHARP_MIGRATION_PLAN.md
+│       ├── LEGACY_CAPABILITY_INVENTORY.md
+│       └── MIGRATION_MATRIX.md
 │
-├── AGENTS.md
-├── IMPLEMENT_ME.md
 ├── README.md
 └── .gitignore
 ```
