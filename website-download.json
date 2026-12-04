@@ -1,7 +1,7 @@
 {
-  "version": "0.2.24",
+  "version": "0.2.25",
   "asset": "RigMD-Setup.exe",
-  "sha256": "5c57cada53702d7ef681284d39beeb77c8c9666f429c6f4322aa4abedf7c62c5",
-  "sourceRevision": "cd2d4a966a50b1d12dd5901a16e5497ef5a83439",
+  "sha256": "37f52da0cbd0fa6cdbb58307309d0737b625aba9c5e2ed2dd031ef35d9a036d3",
+  "sourceRevision": "983cce6653a70b65156f4d8bf62ada63afb9dffd",
   "prerelease": true
 }
