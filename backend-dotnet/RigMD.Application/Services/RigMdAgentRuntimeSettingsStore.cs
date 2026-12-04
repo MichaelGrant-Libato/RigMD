@@ -122,7 +122,7 @@ public static class RigMdAgentRuntimeSettingsStore
     public const string DefaultProxyUrl = "https://www.rig-md.com/api/gemini";
 
     // Outlast the proxy's 30-second platform limit so it can return a controlled fallback.
-    public static readonly TimeSpan CloudRequestTimeout = TimeSpan.FromSeconds(35);
+    public static readonly TimeSpan CloudRequestTimeout = TimeSpan.FromSeconds(60);
 
     public static Uri? GetTrustedCloudProxyUri(string? configuredUrl)
     {

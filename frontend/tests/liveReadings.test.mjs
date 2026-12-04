@@ -41,7 +41,7 @@ test('reading bars use identified measured percentages only, without inventing t
 
 test('old or unknown explanations are never attributed to Gemini', () => {
   assert.equal(explanationSourceLabel(), 'Source not recorded');
-  assert.equal(explanationSourceLabel('local'), 'Built-in guidance (not Gemini)');
+  assert.equal(explanationSourceLabel('local'), 'Built-in guidance');
   assert.equal(explanationSourceLabel('gemini', 'test-model'), 'Gemini (test-model)');
 });
 

@@ -169,12 +169,15 @@ public class AutonomousOrchestrator : IAutonomousOrchestrator
 
         ReActFinalProposal? finalProposal = null;
         string engineMode = "ReAct-Agent";
+        string? cloudEngine = null;
+        var usedLocalReasoning = false;
 
         for (int turn = 0; turn < context.MaxTurns; turn++)
         {
             context.CurrentTurn = turn;
             var swTurn = Stopwatch.StartNew();
             var decision = await _llmClient.DecideNextTurnAsync(context, declarations, cancellationToken);
+            var providerToolTurn = decision.ToolCalls.Count > 0 ? decision.ProviderTurn : null;
             swTurn.Stop();
 
             engineMode = decision.EngineName;
@@ -193,13 +196,19 @@ public class AutonomousOrchestrator : IAutonomousOrchestrator
                 decision.ToolCalls = plannedCalls;
             }
 
+            if (decision.ProviderTurn == null) usedLocalReasoning = true;
+            else if (decision.FinalProposal != null || decision.ToolCalls.Any(call => call.ProviderPartIndex != null))
+                cloudEngine = decision.EngineName;
+            else engineMode = "RigMD Local Tool-Calling ReAct Engine";
+
             if (!string.IsNullOrWhiteSpace(decision.Thought))
             {
                 EmitStep(new ReActTraceStep
                 {
                     StepType = nameof(ReActStepType.Thought),
                     Title = $"Reasoning Turn {turn + 1} ({decision.EngineName})",
-                    Content = decision.Thought,
+                    Content = decision.CloudFallbackReason == null ? decision.Thought
+                        : $"{decision.CloudFallbackReason} {decision.Thought}",
                     DurationMs = swTurn.ElapsedMilliseconds
                 });
             }
@@ -214,6 +223,10 @@ public class AutonomousOrchestrator : IAutonomousOrchestrator
             {
                 break;
             }
+
+            // The scenario gate can replace an early proposal with local inspections.
+            // Replay provider tool calls only when this turn actually requested tools.
+            if (providerToolTurn != null) context.ProviderHistory.Add(providerToolTurn);
 
             foreach (var call in decision.ToolCalls)
             {
@@ -288,7 +301,8 @@ public class AutonomousOrchestrator : IAutonomousOrchestrator
                     ToolName = tool.Name,
                     ArgumentsJson = call.ArgumentsJson,
                     ObservationSummary = obs.Summary,
-                    ObservationJson = obs.DataJson
+                    ObservationJson = obs.DataJson,
+                    ProviderPartIndex = call.ProviderPartIndex
                 });
             }
 
@@ -298,9 +312,13 @@ public class AutonomousOrchestrator : IAutonomousOrchestrator
             }
         }
 
+        if (cloudEngine != null)
+            engineMode = usedLocalReasoning || finalProposal == null ? $"Mixed ({cloudEngine} + RigMD Local)" : cloudEngine;
+
         if (reviewReason != null)
         {
             var review = ReviewOnlyResult(diagnostic, reviewReason);
+            review.EngineMode = engineMode;
             review.ReasoningSteps = steps;
             review.Trace = traceBuilder.ToString().Trim();
             return review;
