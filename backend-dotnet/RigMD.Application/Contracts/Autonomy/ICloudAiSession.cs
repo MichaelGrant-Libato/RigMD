@@ -10,6 +10,8 @@ public interface ICloudAiSession
         => throw new CloudAiSignInException(503, "Website account connection is unavailable.");
     Task SignOutAsync(CancellationToken cancellationToken = default);
     Task<string?> GetAccessTokenAsync(CancellationToken cancellationToken = default);
+    Task<string?> RefreshAccessTokenAsync(string rejectedToken, CancellationToken cancellationToken = default)
+        => Task.FromResult<string?>(null);
     Task RejectAccessTokenAsync(string token);
 }
 

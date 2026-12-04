@@ -1,5 +1,5 @@
 #define MyAppName "RigMD"
-#define MyAppVersion "0.2.24"
+#define MyAppVersion "0.2.25"
 #define MyAppPublisher "RigMD"
 #define MyAppExeName "RigMD.Desktop.exe"
 

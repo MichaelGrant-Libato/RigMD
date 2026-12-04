@@ -18,7 +18,7 @@ export function readingPercent(reading: DiagnosticReading): number | null {
 
 export function explanationSourceLabel(source?: string, model?: string) {
   if (source === 'gemini') return `Gemini${model ? ` (${model})` : ''}`;
-  if (source === 'local') return 'Built-in guidance (not Gemini)';
+  if (source === 'local') return 'Built-in guidance';
   return 'Source not recorded';
 }
 
@@ -31,6 +31,12 @@ export function explanationStatusLabel(status?: string) {
     case 'rate-limited': return 'A cloud usage limit was reached.';
     case 'timed-out': return 'The cloud request timed out.';
     case 'incomplete': return 'Gemini returned an incomplete explanation.';
+    case 'access-denied': return 'Cloud AI access was denied. Check your verified RigMD account.';
+    case 'blocked': return 'Gemini declined this request.';
+    case 'invalid-request': return 'Gemini could not process this diagnostic request.';
+    case 'request-too-large': return 'This check contains too much data for a cloud explanation.';
+    case 'backend-mismatch': return 'Cloud request format rejected. Check that the website and desktop updates match.';
+    case 'model-unavailable': return 'A Gemini model could not serve this request.';
     case 'service-unavailable': return 'The cloud explanation service was unavailable.';
     case 'interrupted': return 'The cloud explanation request was interrupted.';
     default: return null;

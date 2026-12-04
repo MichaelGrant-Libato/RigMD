@@ -88,6 +88,7 @@ interface SessionDetail {
   explanation_source?: string;
   explanation_model?: string;
   explanation_status?: string;
+  cloud_diagnostics?: string;
   drive_health_targets?: DriveHealthTarget[];
   recommended_next_step?: string;
   primary_result?: string;
@@ -208,34 +209,56 @@ export default function DiagnosticSessionDetailView({
     );
 
   const waitingForExplanation = session?.session_id === sessionId && session.explanation_status === 'pending';
+  const [explanationRetryId, setExplanationRetryId] = useState<string | null>(null);
+  const retryingExplanation = explanationRetryId === sessionId;
+  const canRetryExplanation = session?.session_id === sessionId && session.explanation_source === 'local' &&
+    ['sign-in-required', 'access-denied', 'rate-limited', 'timed-out', 'interrupted', 'backend-mismatch', 'service-unavailable', 'model-unavailable']
+      .includes(session.explanation_status ?? '');
   const functionalReadings = session?.proof?.filter(reading => reading.status === 'unknown' && functionalChecks.has(reading.metric_id ?? '')) ?? [];
-  const [explanationReadError, setExplanationReadError] = useState<string | null>(null);
+  const [explanationReadError, setExplanationReadError] = useState<{ id: string; message: string } | null>(null);
   useEffect(() => {
-    if (!waitingForExplanation) return;
+    if (!waitingForExplanation && !retryingExplanation) return;
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const deadline = Date.now() + 32_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = Date.now() + 70_000;
+    let startRetry = retryingExplanation;
     async function loadExplanation() {
       try {
-        const response = await apiFetch(`/api/diagnosis/sessions/${sessionId}/explanation`, { method: 'POST' });
+        const response = await apiFetch(
+          `/api/diagnosis/sessions/${sessionId}/explanation${startRetry ? '?retry=true' : ''}`, { method: 'POST' },
+        );
         if (disposed) return;
         if (response.status === 409 && Date.now() < deadline) {
-          timer = setTimeout(() => void loadExplanation(), 1100);
+          // A request already owns this session. Read its saved outcome without starting another retry.
+          startRetry = false;
+          timer = setTimeout(requestExplanation, 1100);
           return;
         }
-        if (!response.ok) throw new Error('Cloud explanation could not be read.');
-        const next: Pick<SessionDetail, 'ai_explanation' | 'explanation_source' | 'explanation_model' | 'explanation_status'> = await response.json();
-        if (!disposed) setSession(current => current?.session_id === sessionId ? { ...current, ...next } : current);
-      } catch {
-        if (!disposed) setExplanationReadError(sessionId);
+        if (!response.ok) {
+          if (response.status === 400 && retryingExplanation) throw new Error('Switch AI mode to Auto to request a Gemini explanation.');
+          throw new Error('Cloud explanation could not be read.');
+        }
+        const next: Pick<SessionDetail, 'ai_explanation' | 'explanation_source' | 'explanation_model' | 'explanation_status' | 'cloud_diagnostics'> = await response.json();
+        if (!disposed) {
+          setExplanationReadError(null);
+          setSession(current => current?.session_id === sessionId ? { ...current, ...next } : current);
+        }
+      } catch (error) {
+        if (!disposed) setExplanationReadError({ id: sessionId, message: error instanceof Error ? error.message : 'Cloud explanation could not be read.' });
+      } finally {
+        if (!disposed && retryingExplanation && !timer) setExplanationRetryId(null);
       }
     }
-    timer = setTimeout(() => void loadExplanation(), 150);
+    const requestExplanation = () => {
+      timer = undefined;
+      void loadExplanation();
+    };
+    timer = setTimeout(requestExplanation, 150);
     return () => {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [sessionId, waitingForExplanation]);
+  }, [sessionId, waitingForExplanation, retryingExplanation]);
 
   useEffect(() => {
     if (loading) return;
@@ -732,11 +755,26 @@ export default function DiagnosticSessionDetailView({
                 <details className="mt-4 rounded-xl border border-[var(--rigmd-border)] bg-[var(--rigmd-bg)] p-4">
                   <summary className="cursor-pointer font-semibold text-slate-200">Technical result details</summary>
                   <p className="mt-3 text-xs text-slate-400">Explanation source: {explanationSourceLabel(session.explanation_source, session.explanation_model)}</p>
-                  {explanationStatusLabel(session.explanation_status) && <p role="status" className="mt-1 text-sm text-slate-300">
-                    {explanationReadError === sessionId && session.explanation_status === 'pending'
-                      ? 'Could not retrieve the updated explanation status.'
-                      : explanationStatusLabel(session.explanation_status)}
+                  {(retryingExplanation || explanationReadError?.id === sessionId || explanationStatusLabel(session.explanation_status)) && <p role="status" className="mt-1 text-sm text-slate-300">
+                    {retryingExplanation ? 'Requesting a Gemini explanation…'
+                      : explanationReadError?.id === sessionId ? explanationReadError.message
+                        : explanationStatusLabel(session.explanation_status)}
                   </p>}
+                  {session.cloud_diagnostics && !retryingExplanation && (
+                    <details className="mt-3 rounded border border-slate-600 p-3 text-xs text-slate-200">
+                      <summary className="cursor-pointer font-semibold">Cloud AI diagnostics - last request</summary>
+                      <p className="mt-2 whitespace-pre-wrap break-words font-mono leading-5">{session.cloud_diagnostics}</p>
+                    </details>
+                  )}
+                  {canRetryExplanation && (
+                    <button type="button" className="mt-3 rounded border border-sky-400 bg-slate-900 px-3 py-2 font-semibold text-sky-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-sky-300 disabled:cursor-wait disabled:opacity-70"
+                      disabled={retryingExplanation} onClick={() => {
+                        setExplanationReadError(null);
+                        setExplanationRetryId(sessionId);
+                      }}>
+                      Retry with Gemini
+                    </button>
+                  )}
 
                   <p className="mt-2 break-words text-sm text-slate-300">{session.diagnosed_category}: {session.primary_result}</p>
                   <p className="mt-2 text-sm leading-relaxed text-slate-300">

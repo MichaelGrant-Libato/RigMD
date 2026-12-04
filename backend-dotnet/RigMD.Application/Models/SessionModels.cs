@@ -63,6 +63,9 @@ public class DiagnosticSessionDto
     [JsonPropertyName("explanation_status")]
     public string ExplanationStatus { get; set; } = string.Empty;
 
+    [JsonPropertyName("cloud_diagnostics")]
+    public string CloudDiagnostics { get; set; } = string.Empty;
+
     [JsonPropertyName("drive_health_targets")]
     public IReadOnlyList<DriveHealthTarget> DriveHealthTargets { get; set; } = Array.Empty<DriveHealthTarget>();
 

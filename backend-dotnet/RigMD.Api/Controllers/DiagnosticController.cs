@@ -294,17 +294,22 @@ public class DiagnosticController : ControllerBase
     // =========================================================
 
     [HttpPost("sessions/{sessionId:guid}/explanation")]
-    public async Task<IActionResult> ExplainSavedCheck(Guid sessionId, CancellationToken token)
+    public async Task<IActionResult> ExplainSavedCheck(Guid sessionId, CancellationToken token, [FromQuery] bool retry = false)
     {
         var response = await _diagnosticRunner.TryRunAsync<IActionResult>("explanation:" + sessionId, async ct =>
         {
             var session = await _sessionRepository.GetSessionAsync(sessionId);
             if (session == null) return NotFound(new { detail = "Saved check not found." });
-            if (session.ExplanationStatus != "pending") return ExplanationResponse(session);
+            var pending = session.ExplanationStatus == "pending";
+            var retryable = session.ExplanationSource == "local" && session.ExplanationStatus is
+                "sign-in-required" or "access-denied" or "rate-limited" or "timed-out" or "interrupted" or "backend-mismatch" or "service-unavailable" or "model-unavailable";
+            if (!pending && !(retry && retryable)) return ExplanationResponse(session);
 
             var generated = new DiagnosticExplanation(session.AiExplanation, "local", Status: "interrupted");
-            if (_aiExplainer != null && DateTimeOffset.TryParse(session.CreatedAt, out var savedAt) &&
-                savedAt <= DateTimeOffset.UtcNow && DateTimeOffset.UtcNow - savedAt < TimeSpan.FromMinutes(2))
+            var now = DateTimeOffset.UtcNow;
+            var fresh = DateTimeOffset.TryParse(session.CreatedAt, out var savedAt) &&
+                savedAt <= now && now - savedAt < TimeSpan.FromMinutes(2);
+            if (_aiExplainer != null && (fresh || retry))
             {
                 try
                 {
@@ -328,6 +333,7 @@ public class DiagnosticController : ControllerBase
                     };
                     generated = await _aiExplainer.GenerateExplanationWithSourceAsync(result, symptom, ct);
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (OperationCanceledException) { generated = generated with { Status = "interrupted" }; }
                 catch (Exception) { generated = generated with { Status = "service-unavailable" }; }
             }
@@ -342,11 +348,14 @@ public class DiagnosticController : ControllerBase
             }
             else
             {
+                if (retry && generated.Status == "local-only")
+                    return BadRequest(new { detail = "Switch AI mode to Auto to request a Gemini explanation." });
                 session.ExplanationSource = "local";
                 session.ExplanationStatus = generated.Status ?? "service-unavailable";
             }
+            session.CloudDiagnostics = generated.CloudDiagnostics;
             await _sessionRepository.SaveExplanationAsync(sessionId, session.ExplanationSource, session.ExplanationModel,
-                session.ExplanationStatus, session.AiExplanation, onlyPending: true);
+                session.ExplanationStatus, session.AiExplanation, onlyPending: pending, cloudDiagnostics: session.CloudDiagnostics);
             return ExplanationResponse(session);
         }, token);
         return response ?? Conflict(new { detail = "The explanation is already being requested." });
@@ -357,7 +366,8 @@ public class DiagnosticController : ControllerBase
         ai_explanation = session.AiExplanation,
         explanation_source = session.ExplanationSource,
         explanation_model = session.ExplanationModel,
-        explanation_status = session.ExplanationStatus
+        explanation_status = session.ExplanationStatus,
+        cloud_diagnostics = session.CloudDiagnostics
     });
 
     private static readonly Dictionary<string, string> CloudMetricLabels = new()

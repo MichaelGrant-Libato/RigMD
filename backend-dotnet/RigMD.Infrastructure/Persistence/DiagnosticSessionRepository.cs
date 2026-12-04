@@ -564,7 +564,7 @@ public class DiagnosticSessionRepository : IDiagnosticSessionRepository
     public Task SaveExplanationSourceAsync(Guid sessionId, string source, string? model) =>
         SaveExplanationAsync(sessionId, source, model, status: null);
 
-    public async Task SaveExplanationAsync(Guid sessionId, string source, string? model, string? status, string? text = null, bool onlyPending = false)
+    public async Task SaveExplanationAsync(Guid sessionId, string source, string? model, string? status, string? text = null, bool onlyPending = false, string cloudDiagnostics = "")
     {
         var clientId = GetCurrentClientId();
         var query = _db.DiagnosticSessions.Include(s => s.Answers).Include(s => s.Profile).Include(s => s.Output).Where(s => s.Id == sessionId);
@@ -576,6 +576,7 @@ public class DiagnosticSessionRepository : IDiagnosticSessionRepository
         if (session == null) return;
         SetOrAddAnswer(session, "explanation_source", source is "gemini" or "local" ? source : "unknown");
         SetOrAddAnswer(session, "explanation_model", source == "gemini" ? model ?? "" : "");
+        SetOrAddAnswer(session, "cloud_diagnostics", cloudDiagnostics);
         if (status != null) SetOrAddAnswer(session, "explanation_status", status);
         if (source == "gemini" && text != null && session.Output != null)
             session.Output.AiExplanation = text;
@@ -905,6 +906,7 @@ public class DiagnosticSessionRepository : IDiagnosticSessionRepository
             ExplanationSource = Answer("explanation_source"),
             ExplanationModel = Answer("explanation_model"),
             ExplanationStatus = Answer("explanation_status"),
+            CloudDiagnostics = Answer("cloud_diagnostics"),
             DriveHealthTargets = includeHistory ? ReadDriveHealthTargets(s.Profile?.StorageDetails) : Array.Empty<DriveHealthTarget>(),
             IsRecurring = s.Answers.Any(a => a.QuestionKey == "is_recurring" && a.AnswerValue == "true"),
             ResolutionStatus = Answer("resolution_status"),

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 
 namespace RigMD.Application.Models;
 
@@ -39,6 +40,7 @@ public class ReActToolCallRequest
     public string ToolName { get; set; } = string.Empty;
     public string ArgumentsJson { get; set; } = "{}";
     public string Thought { get; set; } = string.Empty;
+    public int? ProviderPartIndex { get; init; }
 }
 
 /// <summary>
@@ -52,7 +54,11 @@ public class ReActTurnRecord
     public string ArgumentsJson { get; set; } = "{}";
     public string ObservationSummary { get; set; } = string.Empty;
     public string ObservationJson { get; set; } = "{}";
+    public int? ProviderPartIndex { get; init; }
 }
+
+// In-memory wire history for the current investigation. Keep signed parts opaque.
+public sealed record ReActProviderTurn(int TurnNumber, string RequestedModel, JsonElement Content, string? Receipt = null);
 
 /// <summary>
 /// Input context passed to <see cref="RigMD.Application.Contracts.Autonomy.IReActLlmClient"/> on each turn.
@@ -71,6 +77,8 @@ public class ReActConversationContext
     public int CurrentTurn { get; set; }
     public int MaxTurns { get; set; } = 4;
     public List<ReActTurnRecord> History { get; set; } = new();
+    public string? CloudStopReason { get; set; }
+    public List<ReActProviderTurn> ProviderHistory { get; } = new();
 }
 
 /// <summary>
@@ -95,6 +103,8 @@ public class ReActModelTurnDecision
     public string Thought { get; set; } = string.Empty;
     public List<ReActToolCallRequest> ToolCalls { get; set; } = new();
     public ReActFinalProposal? FinalProposal { get; set; }
+    public ReActProviderTurn? ProviderTurn { get; init; }
+    public string? CloudFallbackReason { get; set; }
 }
 
 /// <summary>

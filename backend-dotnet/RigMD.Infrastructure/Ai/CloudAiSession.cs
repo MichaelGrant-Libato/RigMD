@@ -95,6 +95,23 @@ public sealed class CloudAiSession(HttpClient client, IConfiguration configurati
         finally { _gate.Release(); }
     }
 
+    public async Task<string?> RefreshAccessTokenAsync(string rejectedToken, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var session = _session;
+            if (session == null || session.AccessToken != rejectedToken) return null;
+            return (await RefreshAsync(session.Config, session.RefreshToken, session.UserId, cancellationToken))?.AccessToken;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException or CloudAiSignInException or IOException or UnauthorizedAccessException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<CloudAiAccountStatus> ConnectBrowserAccountAsync(string refreshToken, Guid expectedUser, CancellationToken cancellationToken = default)
     {
         if (refreshToken.Length is < 1 or > 8192 || expectedUser == Guid.Empty)
@@ -116,7 +133,7 @@ public sealed class CloudAiSession(HttpClient client, IConfiguration configurati
             new { refresh_token = refreshToken }, config.PublicKey, null, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            if ((int)response.StatusCode < 500 && response.StatusCode != HttpStatusCode.TooManyRequests)
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
             { ClearSaved(); Volatile.Write(ref _session, null); }
             return null;
         }

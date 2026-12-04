@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -469,6 +470,170 @@ public class ReActOrchestratorTests
         Assert.Equal("clear_temp_files", result.ProposedTool!.ToolName);
         Assert.Single(result.Attempts);
         Assert.Equal(RemediationAttemptState.AwaitingConsent, result.Attempts[0].State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GeminiInvestigation_ReplaysSignedParallelCallsAndKeepsTheModelAcrossToolTurns(bool rateLimited)
+    {
+        const string firstParts = """
+            [{"text":"Private model thought","thought":true},
+             {"functionCall":{"name":"inspect_cpu_and_thermals","id":"cpu-1","args":{}},"thoughtSignature":"YWJjZA=="},
+             {"functionCall":{"name":"inspect_cpu_and_thermals","id":"cpu-2","args":{}}}]
+            """;
+        const string secondParts = """
+            [{"functionCall":{"name":"inspect_storage_health","id":"disk-1","args":{}},"thoughtSignature":"ZWZnaA=="}]
+            """;
+        using var http = new HttpClient(new GeminiTestHandler((number, uri, body, bearer) =>
+        {
+            Assert.Equal("fake.account.signature", bearer);
+            Assert.Equal("?model=gemini-3.6-flash", uri.Query);
+            Assert.Equal("investigation", body.GetProperty("feature").GetString());
+            Assert.False(body.TryGetProperty("systemInstruction", out _));
+            var history = body.GetProperty("history");
+            if (number == 1)
+            {
+                Assert.Equal(0, history.GetArrayLength());
+                Assert.Contains("inspect_cpu_and_thermals", body.GetProperty("toolNames").EnumerateArray().Select(tool => tool.GetString()));
+                return GeminiResponse(firstParts);
+            }
+            Assert.Equal(CompactJson(firstParts), history[0].GetProperty("model").GetProperty("parts").GetRawText());
+            Assert.Equal("server-test-receipt", history[0].GetProperty("receipt").GetString());
+            var responses = history[0].GetProperty("responses").GetProperty("parts").EnumerateArray()
+                .Select(part => part.GetProperty("functionResponse")).ToArray();
+            Assert.Equal(new[] { "cpu-1", "cpu-2" }, responses.Select(part => part.GetProperty("id").GetString()));
+            Assert.All(responses, part => Assert.Contains("42", part.GetProperty("response").GetRawText()));
+            if (number == 2) return GeminiResponse(secondParts);
+            Assert.Equal(3, number);
+            Assert.Equal(CompactJson(secondParts), history[1].GetProperty("model").GetProperty("parts").GetRawText());
+            Assert.Equal("disk-1", history[1].GetProperty("responses").GetProperty("parts")[0].GetProperty("functionResponse").GetProperty("id").GetString());
+            return rateLimited ? new HttpResponseMessage(HttpStatusCode.TooManyRequests) : GeminiResponse("""
+                [{"functionCall":{"name":"submit_diagnosis_and_remediation_plan","args":{
+                    "rootCauseAnalysis":"Storage was inspected.",
+                    "recommendedToolName":"clear_temp_files",
+                    "remediationRationale":"Review temporary files before cleanup."
+                }}}]
+                """);
+        }));
+        var cloud = new GeminiReActLlmClient(http, new ConfigurationBuilder().Build(),
+            NullLogger<GeminiReActLlmClient>.Instance, new GeminiTestSession());
+        var (orchestrator, tempTool) = CreateOrchestratorWithTools(cloud);
+        var result = await orchestrator.RunDryRunCycleAsync(new DiagnosticOutput
+        {
+            DiagnosedCategory = "Storage & Temp Cache Pressure"
+        }, new HardwareProfileDto());
+        Assert.Equal(rateLimited ? "Mixed (Gemini (gemini-test-version) + RigMD Local)" : "Gemini (gemini-test-version)", result.EngineMode);
+        Assert.Equal(3, result.ReasoningSteps.Count(step => step.StepType == nameof(ReActStepType.ToolCall)));
+        Assert.DoesNotContain("Private model thought", result.Trace);
+        if (rateLimited) Assert.Contains("cloud usage limit", result.Trace);
+        Assert.Equal(0, tempTool.ExecutionCount);
+    }
+
+    [Fact]
+    public async Task CombinedTurnCollectsEvidenceAndQuotaStopsFurtherCloudCalls()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new GeminiTestHandler((number, _, _, _) =>
+        {
+            calls++;
+            if (number > 1) return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            return GeminiResponse("""
+                [{"functionCall":{"name":"inspect_storage_health","args":{}},"thoughtSignature":"YWJjZA=="},
+                 {"functionCall":{"name":"submit_diagnosis_and_remediation_plan","args":{
+                   "rootCauseAnalysis":"Premature conclusion","remediationRationale":"Await evidence"}}}]
+                """);
+        }));
+        var cloud = new GeminiReActLlmClient(http, new ConfigurationBuilder().Build(),
+            NullLogger<GeminiReActLlmClient>.Instance, new GeminiTestSession());
+        var context = new ReActConversationContext { DiagnosedCategory = "Storage & Temp Cache Pressure" };
+        var tools = new[] { new AgentToolFunctionDeclaration { Name = "inspect_storage_health", Description = "Inspect" } };
+        var first = await cloud.DecideNextTurnAsync(context, tools);
+        Assert.Null(first.FinalProposal);
+        Assert.Single(first.ToolCalls);
+        Assert.Equal(2, first.ProviderTurn!.Content.GetProperty("parts").GetArrayLength());
+        await cloud.DecideNextTurnAsync(context, tools);
+        await cloud.DecideNextTurnAsync(context, tools);
+        Assert.Equal(2, calls);
+        Assert.Equal("rate-limited", context.CloudStopReason);
+    }
+
+    private static string CompactJson(string value) => JsonSerializer.Serialize(JsonSerializer.Deserialize<JsonElement>(value));
+
+    [Fact]
+    public async Task GeminiInvestigation_SendsIndependentScenarioChecksWithoutInventingFunctionCalls()
+    {
+        const string providerParts = """
+            [{"functionCall":{"name":"query_windows_event_logs","id":"event-1","args":{"logName":"System"}},"thoughtSignature":"YWJjZA=="}]
+            """;
+        var providers = new StubProviders();
+        var crashLogs = new FakeCrashInspectionTool(0, "valid");
+        using var http = new HttpClient(new GeminiTestHandler((number, _, body, _) =>
+        {
+            if (number == 1) return GeminiResponse(providerParts);
+            Assert.Equal(2, number);
+            var turn = Assert.Single(body.GetProperty("history").EnumerateArray());
+            Assert.Equal(CompactJson(providerParts), turn.GetProperty("model").GetProperty("parts").GetRawText());
+            var response = Assert.Single(turn.GetProperty("responses").GetProperty("parts").EnumerateArray())
+                .GetProperty("functionResponse");
+            Assert.Equal("event-1", response.GetProperty("id").GetString());
+            var observation = response.GetProperty("response");
+            Assert.Equal("Application", observation.GetProperty("executedArguments").GetProperty("logName").GetString());
+            Assert.Equal(new[] { "inspect_memory_and_processes", "inspect_cpu_and_thermals" },
+                observation.GetProperty("independentRigMdObservations").EnumerateArray().Select(tool => tool.GetProperty("tool").GetString()));
+            return GeminiResponse("""
+                [{"functionCall":{"name":"submit_diagnosis_and_remediation_plan","args":{
+                    "rootCauseAnalysis":"Windows crash evidence was inspected.",
+                    "recommendedToolName":"",
+                    "remediationRationale":"Review the crash history."
+                }}}]
+                """);
+        }));
+        var cloud = new GeminiReActLlmClient(http, new ConfigurationBuilder().Build(),
+            NullLogger<GeminiReActLlmClient>.Instance, new GeminiTestSession());
+        var registry = new RigMdAgentToolRegistry(new IRigMdAgentTool[]
+        {
+            crashLogs, new InspectMemoryAndProcessesTool(providers, providers), new InspectCpuAndThermalsTool(providers)
+        });
+        var orchestrator = new AutonomousOrchestrator(
+            new WindowsRemediationExecutor(NullLogger<WindowsRemediationExecutor>.Instance, NullLoggerFactory.Instance), registry, cloud);
+        var result = await orchestrator.RunDryRunCycleAsync(new DiagnosticOutput
+        {
+            DiagnosedCategory = "Application stability risk needs review",
+            Session = new DiagnosticSession { Answers = new List<SessionAnswer>
+            {
+                new() { QuestionKey = "diagnosis_mode", AnswerValue = "scenario" },
+                new() { QuestionKey = "scenario_id", AnswerValue = "app-crashes" }
+            } }
+        }, new HardwareProfileDto());
+        Assert.Equal("Gemini (gemini-test-version)", result.EngineMode);
+        Assert.Single(crashLogs.Arguments);
+    }
+
+    private static HttpResponseMessage GeminiResponse(string parts) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent("{\"modelVersion\":\"gemini-test-version\",\"replayReceipt\":\"server-test-receipt\",\"candidates\":[{\"finishReason\":\"STOP\","
+            + "\"content\":{\"role\":\"model\",\"parts\":" + parts + "}}]}")
+    };
+
+    private sealed class GeminiTestHandler(Func<int, Uri, JsonElement, string?, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        private int _requests;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            using var content = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            return respond(++_requests, request.RequestUri!, content.RootElement, request.Headers.Authorization?.Parameter);
+        }
+    }
+
+    private sealed class GeminiTestSession : ICloudAiSession
+    {
+        public CloudAiAccountStatus Status => new(true, "test@example.com");
+        public Task<string?> GetAccessTokenAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<string?>("fake.account.signature");
+        public Task RejectAccessTokenAsync(string token) => throw new NotSupportedException();
+        public Task<CloudAiAccountStatus> SignInAsync(string email, string password, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task SignOutAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     [Theory]

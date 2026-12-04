@@ -10,7 +10,8 @@ const stagingOrigin = 'https://rig-md-git-work-local-891ed7-michaelgrantlibato7-
 const stagingEnv = { ...env, SUPABASE_URL: 'https://qwytztbzvjgmqybdmrch.supabase.co',
   VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'work/local-hardening-sync' };
 const user = { id: '89520f7c-2c44-4fef-9baa-e70f7cfa2de9', role: 'authenticated', email: 'test@example.com', email_confirmed_at: '2026-10-01T00:00:00Z' };
-const body = { contents: [{ role: 'user', parts: [{ text: 'Explain a diagnostic result.' }] }] };
+const body = { feature: 'explanation', diagnosis: { category: 'Elevated storage utilization',
+  action: 'Troubleshoot', scope: 'Storage', readings: [{ label: 'Storage space used', value: '92.3%', status: 'high' }] } };
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 const request = () => ({ method: 'POST', headers: { authorization: 'Bearer fake.jwt.signature', 'content-type': 'application/json' }, query: {}, body: structuredClone(body) });
 const response = () => ({ code: 200, headers: {}, value: undefined,
@@ -32,7 +33,8 @@ async function run(req = request(), overrides = {}) {
       return overrides.quota ?? json([{ allowed: true, retry_after_seconds: 0 }]);
     }
     if (overrides.error) throw overrides.error;
-    return overrides.google ?? json({ candidates: [{ content: { parts: [{ text: 'Safe response.' }] } }] });
+    if (overrides.provider) return overrides.provider(url, JSON.parse(options.body));
+    return overrides.google ?? json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Safe response.' }] } }] });
   };
   const res = response();
   await createGeminiHandler({ env: overrides.env ?? env, fetchImpl,
@@ -44,19 +46,22 @@ async function run(req = request(), overrides = {}) {
 test('provider status and completion logs contain only bounded metadata, never response data', async () => {
   const rejected = await run(request(), { google: json({ error: { message: `${env.GEMINI_API_KEY} private prompt` } }, 503) });
   assert.equal(rejected.res.code, 502);
-  assert.deepEqual(rejected.warnings, [['Cloud AI provider rejected request.', { model: 'gemini-3.5-flash', status: 503 }]]);
+  assert.deepEqual(rejected.warnings, [['Cloud AI provider rejected request.', {
+    requestId: rejected.res.headers['X-RigMD-Request-Id'], model: 'gemini-3.5-flash', providerModel: 'gemini-3.6-flash', status: 503 }]]);
   for (const reportedFinish of ['STOP', 'MAX_TOKENS', 'SAFETY', `unsafe\n${env.GEMINI_API_KEY}`]) {
     const result = await run(request(), { google: json({ candidates: [{ finishReason: reportedFinish,
       content: { parts: [{ text: `private text ${env.GEMINI_API_KEY}` }] } }] }) });
     assert.equal(result.res.code, 200);
-    assert.deepEqual(result.infos, [['Cloud AI provider response.', { model: 'gemini-3.5-flash', status: 200,
+    assert.deepEqual(result.infos, [['Cloud AI provider response.', {
+      requestId: result.res.headers['X-RigMD-Request-Id'], model: 'gemini-3.5-flash', providerModel: 'gemini-3.6-flash', status: 200,
       finishReason: ['STOP', 'MAX_TOKENS', 'SAFETY'].includes(reportedFinish) ? reportedFinish : 'OTHER' }]]);
     assert.ok(!JSON.stringify({ warnings: result.warnings, infos: result.infos }).includes(env.GEMINI_API_KEY));
     assert.ok(!JSON.stringify(result.infos).includes('private text'));
   }
   const empty = await run(request(), { google: json({ candidates: [] }) });
   assert.equal(empty.res.code, 502);
-  assert.deepEqual(empty.warnings, [['Cloud AI provider returned no candidates.', { model: 'gemini-3.5-flash' }]]);
+  assert.deepEqual(empty.warnings, [['Cloud AI provider returned no candidates.', {
+    requestId: empty.res.headers['X-RigMD-Request-Id'], model: 'gemini-3.5-flash', providerModel: 'gemini-3.6-flash' }]]);
 });
 
 test('provider has a longer bounded budget with headroom inside the Vercel duration', async () => {
@@ -67,7 +72,7 @@ test('provider has a longer bounded budget with headroom inside the Vercel durat
   } });
   assert.equal(res.code, 200);
   assert.equal(calls.length, 3);
-  assert.deepEqual(budgets, [2000, 2000, 20000]);
+  assert.deepEqual(budgets, [4000, 4000, 32000]);
   const vercel = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
   const platformMs = vercel.functions['api/gemini.js'].maxDuration * 1000;
   assert.ok(Object.values(CLOUD_TIMEOUT_MS).every(ms => Number.isFinite(ms) && ms > 0));
@@ -84,7 +89,14 @@ test('interrupted stages fail safely without logging prompts, credentials, or ra
       assert.equal(res.code, timedOut ? 504 : 503);
       assert.equal(res.value.fallbackToLocal, true);
       assert.equal(calls.length, expectedCalls);
-      assert.deepEqual(warnings, [['Cloud AI request interrupted.', { stage, category: timedOut ? 'timeout' : 'upstream-failure' }]]);
+      assert.equal(res.headers['X-RigMD-Stage'], stage);
+      for (const [i, name] of ['identity', 'quota', 'provider'].entries()) {
+        const value = res.headers['X-RigMD-' + name + '-ms'];
+        if (i < expectedCalls) assert.match(value, /^\d+$/);
+        else assert.equal(value, undefined);
+      }
+      assert.deepEqual(warnings, [['Cloud AI request interrupted.', {
+        requestId: res.headers['X-RigMD-Request-Id'], stage, category: timedOut ? 'timeout' : 'upstream-failure' }]]);
       assert.ok(!JSON.stringify({ warnings, response: res.value }).includes(env.GEMINI_API_KEY));
       assert.ok(!JSON.stringify({ warnings, response: res.value }).includes(env.SUPABASE_SECRET_KEY));
     }
@@ -150,19 +162,18 @@ test('only approved models and structured text/function content are permitted', 
 test('content type, declared and actual UTF-8 sizes, and invalid JSON are checked', async () => {
   const cases = [req => { req.headers['content-type'] = 'text/plain'; return 415; },
     req => { req.headers['content-length'] = '131073'; return 413; },
-    req => { req.body.contents[0].parts[0].text = 'x'.repeat(131073); return 413; },
+    req => { req.body.diagnosis.category = 'x'.repeat(131073); return 413; },
     req => { req.body = '{broken'; return 400; }];
   for (const alter of cases) { const req = request(); const expected = alter(req); assert.equal((await run(req)).res.code, expected); }
 });
 
-test('output is capped, single-candidate, and provider keys are not put in URLs or responses', async () => {
-  const req = request(); req.body.generationConfig = { maxOutputTokens: 65000, candidateCount: 100, thinkingConfig: { thinkingBudget: 999999 } };
-  const { calls, res } = await run(req);
+test('output is capped, legacy options are dropped, and provider keys stay out of URLs and responses', async () => {
+  const { calls, res } = await run(request());
   const google = calls.at(-1);
   const sent = JSON.parse(google.options.body);
-  assert.equal(sent.generationConfig.maxOutputTokens, 2048);
-  assert.equal(sent.generationConfig.candidateCount, 1);
-  assert.deepEqual(sent.generationConfig.thinkingConfig, { thinkingLevel: 'minimal' });
+  assert.deepEqual(sent.generationConfig, { maxOutputTokens: 1200, thinkingConfig: { thinkingLevel: 'medium' } });
+  assert.match(sent.systemInstruction.parts[0].text, /recorded RigMD Windows diagnostic finding/);
+  assert.deepEqual(JSON.parse(sent.contents[0].parts[0].text), body.diagnosis);
   assert.ok(!google.url.includes(env.GEMINI_API_KEY));
   assert.equal(google.options.headers['x-goog-api-key'], env.GEMINI_API_KEY);
   assert.equal(google.options.headers.Authorization, undefined);
@@ -170,12 +181,87 @@ test('output is capped, single-candidate, and provider keys are not put in URLs 
   assert.ok(calls.every(call => call.options.signal instanceof AbortSignal && call.options.redirect === 'error'));
 });
 
-test('multi-turn function calls remain valid within the constrained protocol', async () => {
+test('provider metadata and thought signatures are excluded from saved explanations', async () => {
+  const { res } = await run(request(), { google: json({
+    modelVersion: 'gemini-3.6-flash', usageMetadata: { totalTokenCount: 90 }, responseId: 'provider-id',
+    candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: 'Private reasoning', thought: true, thoughtSignature: 'YWJjZA==' },
+      { text: 'A useful explanation.', thoughtSignature: 'ZWZnaA==' },
+    ] } }],
+  }) });
+  assert.deepEqual(res.value, { modelVersion: 'gemini-3.6-flash', candidates: [
+    { finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'A useful explanation.' }] } },
+  ] });
+});
+
+test('signed parallel calls and ordered, matching responses reach the provider unchanged', async () => {
   const req = request();
-  req.body.contents.push({ role: 'model', parts: [{ functionCall: { name: 'inspect_cpu', args: {} } }] },
-    { role: 'user', parts: [{ functionResponse: { name: 'inspect_cpu', response: { usage: 50 } } }] });
-  req.body.tools = [{ functionDeclarations: [{ name: 'inspect_cpu', description: 'Inspect CPU', parameters: { type: 'OBJECT' } }] }];
-  assert.equal((await run(req)).res.code, 200);
+  req.body = { feature: 'investigation', context: {
+    mode: 'full', scenarioId: '', category: 'High CPU load', targetScope: [], requiredTools: [],
+  }, toolNames: ['inspect_cpu_and_thermals', 'clear_temp_files'], history: [] };
+  const calls = [
+    { thought: true, text: 'Summary' },
+    { functionCall: { name: 'inspect_cpu_and_thermals', args: {}, id: 'call-1' }, thoughtSignature: 'YWJjZA==' },
+    { functionCall: { name: 'inspect_cpu_and_thermals', args: {}, id: 'call-2' } },
+    { functionCall: { name: 'submit_diagnosis_and_remediation_plan', args: {}, id: 'early' } },
+  ];
+  const responses = calls.slice(1).map(({ functionCall }) => ({ functionResponse: {
+    name: functionCall.name, id: functionCall.id, response: { usage: 50 },
+  } }));
+  const first = await run(req, { provider: (_, sent) => {
+    assert.deepEqual(sent.tools[0].functionDeclarations.map(tool => tool.name),
+      ['inspect_cpu_and_thermals', 'submit_diagnosis_and_remediation_plan']);
+    return json({ candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: calls } }] });
+  } });
+  assert.equal(first.res.code, 200);
+  assert.match(first.res.value.replayReceipt, /^[0-9]{13}\.[A-Za-z0-9_-]{43}$/);
+  req.body.history.push({ model: first.res.value.candidates[0].content, receipt: first.res.value.replayReceipt,
+    responses: { role: 'user', parts: responses } });
+  const { res } = await run(req, { provider: (url, sent) => {
+    assert.ok(url.endsWith('/models/gemini-3.6-flash:generateContent'));
+    assert.deepEqual(sent.contents.slice(1), [{ role: 'model', parts: calls }, { role: 'user', parts: responses }]);
+    return json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Done' }] } }] });
+  } });
+  assert.equal(res.code, 200);
+
+  for (const mutate of [
+    request => { request.body.history[0].model.parts[0].text = 'Altered model message'; },
+    request => { request.body.history[0].receipt = 'invalid'; },
+    request => { request.query.model = 'gemini-3.8-flash'; },
+  ]) {
+    const bad = structuredClone(req);
+    mutate(bad);
+    const result = await run(bad);
+    assert.equal(result.res.code, 400);
+    assert.equal(result.res.value.code, 'invalid-request');
+    assert.equal(result.calls.length, 1);
+  }
+  const wrongAccount = await run(req, { user: { ...user, id: '99999999-2c44-4fef-9baa-e70f7cfa2de9' } });
+  assert.equal(wrongAccount.res.code, 400);
+  assert.equal(wrongAccount.calls.length, 1);
+});
+
+test('current and legacy model requests use the supported thinking options', async () => {
+  for (const [model, upstream, thinkingLevel] of [
+    ['gemini-3.5-flash', 'gemini-3.6-flash', 'medium'],
+    ['gemini-3.6-flash', 'gemini-3.6-flash', 'medium'],
+    ['gemini-3.8-flash', 'gemini-3.8-flash', 'low'],
+    ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'minimal'],
+    ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'minimal'],
+  ]) {
+    const req = request();
+    req.query.model = model;
+    const { calls, res } = await run(req);
+    assert.equal(res.code, 200);
+    assert.ok(calls[2].url.endsWith(`/models/${upstream}:generateContent`));
+    assert.deepEqual(JSON.parse(calls[2].options.body).generationConfig.thinkingConfig, { thinkingLevel });
+  }
+});
+
+test('provider prompt blocks do not appear as retryable upstream failures', async () => {
+  const { res } = await run(request(), { google: json({ promptFeedback: { blockReason: 'SAFETY' } }) });
+  assert.equal(res.code, 422);
+  assert.equal(res.value.code, 'blocked');
 });
 
 test('upstream failures, timeout and oversized responses return generic fallback-safe errors', async () => {

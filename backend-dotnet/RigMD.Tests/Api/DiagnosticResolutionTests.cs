@@ -76,7 +76,20 @@ public class DiagnosticResolutionTests
         Assert.Equal(source, saved!.ExplanationSource);
         Assert.Equal(model ?? "", saved.ExplanationModel);
         Assert.Equal(status, saved.ExplanationStatus);
+        Assert.Equal("Total: 123 ms", saved.CloudDiagnostics);
         Assert.Equal(source == "gemini" ? "Simulated explanation for a provenance test." : localText, saved.AiExplanation);
+
+        var recovered = new TestExplainer("gemini", "gemini-recovered", "completed");
+        var retryController = new DiagnosticController(null!, repo, new TestProfile(hardware),
+            new ResolutionService(), new AutomaticDiagnosisService(), recovered);
+        Assert.IsType<OkObjectResult>(await retryController.ExplainSavedCheck(id, CancellationToken.None, retry: true));
+        Assert.IsType<OkObjectResult>(await retryController.ExplainSavedCheck(id, CancellationToken.None, retry: true));
+        Assert.Equal(source == "local" ? 1 : 0, recovered.Calls);
+        db.ChangeTracker.Clear();
+        var updated = (await repo.GetSessionAsync(id))!;
+        Assert.Equal("completed", updated.ExplanationStatus);
+        Assert.Equal(source == "local" ? "gemini-recovered" : model, updated.ExplanationModel);
+        Assert.Equal(JsonSerializer.Serialize(saved.Proof), JsonSerializer.Serialize(updated.Proof));
     }
 
     [Fact]
@@ -104,7 +117,7 @@ public class DiagnosticResolutionTests
         public async Task<DiagnosticExplanation> GenerateExplanationWithSourceAsync(RigMD.Domain.Rules.DiagnosticResult result, RigMD.Domain.Rules.DiagnosticSymptomPayload symptom)
         {
             Calls++;
-            return new(await GenerateExplanationAsync(result, symptom), source, model, status);
+            return new(await GenerateExplanationAsync(result, symptom), source, model, status) { CloudDiagnostics = "Total: 123 ms" };
         }
     }
 

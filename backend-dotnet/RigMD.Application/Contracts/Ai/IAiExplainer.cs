@@ -4,7 +4,10 @@ using RigMD.Domain.Rules;
 
 namespace RigMD.Application.Contracts.Ai;
 
-public sealed record DiagnosticExplanation(string Text, string Source, string? Model = null, string? Status = null);
+public sealed record DiagnosticExplanation(string Text, string Source, string? Model = null, string? Status = null)
+{
+    public string CloudDiagnostics { get; init; } = "";
+}
 
 public interface IAiExplainer
 {
